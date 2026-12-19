@@ -104,13 +104,18 @@ services:
 
   # Variante A/B: quien envíe el header X-Canary: always va directo a v2 (testers internos, QA).
   - name: cart-api-v2-direct
-    host: toxiproxy          # v2 vía Toxiproxy: el caos también afecta a esta variante
-    port: 18082
+    # Upstream de v2 (no un host suelto): hereda su health check activo/pasivo y pasa por
+    # Toxiproxy como las otras variantes. Antes apuntaba a toxiproxy:18082 y Kong nunca sacaba a v2.
+    host: cart-v2-upstream
+    port: 8080               # se ignora: el Target trae su puerto
     protocol: http
     routes:
       - name: cart-route-canary-header
         paths: [/products, /carts, /version]
         strip_path: false
+        # preserve_host: el backend ve el Host del cliente (localhost:8000), así el header Location
+        # de POST /carts apunta a Kong y no filtra el host interno (http://toxiproxy:18082/...).
+        preserve_host: true
         protocols: [http, https]
         methods: [GET, POST, PUT, DELETE]
         headers:
@@ -118,6 +123,13 @@ services:
             - always
         # Una Route con condición de header gana sobre la que solo tiene path.
     plugins:
+      # Igual que en cart-api: sin él, esta variante no tenía X-Request-ID ni correlation_id
+      # en trazas y logs.
+      - name: correlation-id
+        config:
+          header_name: X-Request-ID
+          generator: uuid#counter
+          echo_downstream: true
       - name: response-transformer
         config:
           add:
