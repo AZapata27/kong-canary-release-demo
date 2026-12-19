@@ -44,7 +44,7 @@ jobs:
         run: |
           {
             echo "### Pesos del canary en este commit"
-            grep -A1 'target: orders-v' "$KONG_STATE" | sed 's/^ *//'
+            grep -A1 '# canary:v' "$KONG_STATE" | sed 's/^ *//'
             echo
             echo '```'
             cat diff.txt
