@@ -158,6 +158,12 @@ Variante con el plugin oficial **Canary Release** (ruta aparte `/plugin`, no afe
 
 La línea agrega `usuarios en v2 N/20` (~4) y `mixtos`, que cuenta los usuarios que vieron v1 y v2 en la misma ronda: con afinidad debe ser 0. Con los pesos del upstream un usuario salta entre versiones; con el plugin no. Requiere que el plan de Konnect incluya plugins Enterprise.
 
+Buenas prácticas que muestra esta variante:
+
+- **Fallback automático:** cada versión vive detrás de su propio Upstream (`cart-v1-upstream` y `cart-v2-upstream`) con health check activo, y el plugin tiene `upstream_fallback: true`. Prueba: detén cart v2 y en unos 10 s `usuarios en v2` cae a 0 sin errores, porque esos usuarios vuelven a v1. Al levantar v2 regresan solos.
+- **Forzar la versión (QA o soporte):** `-Header "X-Canary: always"` manda a v2 y `"X-Canary: never"` a v1, sin importar el porcentaje.
+- **El porcentaje se sube por PR**, no con una rampa por tiempo, porque el plugin no mira métricas de error.
+
 Observabilidad: el dashboard **"PoC canary – cart-service"** de Konnect Analytics también es código (`analytics/dashboard.json`). Un PR que lo cambie corre `plan` y el merge corre `apply` (workflow `analytics-dashboard`, script `scripts/sync-dashboard.sh`). Muestra requests, tasa de error, latencia p95, tráfico por ruta (pesos vs header vs plugin), códigos de respuesta con los 429 y la latencia de Kong frente a la del backend. Konnect no separa por target del upstream, así que el reparto v1/v2 se sigue viendo en `traffic.ps1`.
 
 ### 7. Insomnia
