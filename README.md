@@ -219,16 +219,62 @@ Guion sugerido: con el loop corriendo, mergea un PR que pase los pesos de 95/5 a
 Notas:
 
 - **Sin el perfil**, el data plane sigue sirviendo tráfico normal; el plugin opentelemetry solo registra avisos porque no encuentra `otel-collector`. Para la demo en Konnect sin Grafana puedes ignorarlos.
-- Puertos usados en tu equipo: 3000 (Grafana), 9090 (Prometheus), 3100 (Loki), 3200 (Tempo), 4318 (OTLP). Versiones fijadas en `docker-compose.yml`, cambiables con `GRAFANA_VERSION`, `OTELCOL_VERSION`, etc. en `.env`.
+- Puertos usados en tu equipo: 3000 (Grafana), 9090 (Prometheus), 3100 (Loki), 3200 (Tempo), 4318 (OTLP) y 5665 (dashboard web de k6, opcional). Versiones fijadas en `docker-compose.yml`, cambiables con `GRAFANA_VERSION`, `OTELCOL_VERSION`, etc. en `.env`.
 - Requiere Kong Gateway 3.13 o superior (access logs del plugin opentelemetry). El DP usa 3.15.
 - Grafana entra sin login como Admin: es solo para tu equipo. No expongas el puerto 3000 en una red compartida.
 
-### 8. Insomnia
+### 8. Pruebas de carga con k6 (usuarios virtuales en vez del loop de PowerShell)
+
+`traffic.ps1` sirve para *ver* el reparto en la terminal. Para una demo seria o una preventa usa **k6** (Grafana Labs, open source): simula usuarios con un flujo de negocio real, controla la carga con precisión y define criterios de aceptación. Corre en contenedor, sin instalar nada:
+
+```powershell
+# 1) Smoke: ¿funciona todo? (2 usuarios, 30 s). Córrelo siempre primero.
+docker compose --profile observability --profile loadtest run --rm k6 run /scripts/canary.js
+
+# 2) Load: carga normal (~10 flujos de compra/s ≈ 50 req/s) durante el canary. Mueve los pesos mientras corre.
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e DURATION=10m /scripts/canary.js
+
+# 3) Variante plugin canary (afinidad por usuario): mismo flujo por /plugin
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e PATH_PREFIX=/plugin /scripts/canary.js
+
+# Otros: -e SCENARIO=stress | spike | soak ; -e CHECKOUT_RATIO=0.1 (10 % hace checkout y gasta stock)
+# Dashboard web de k6 en vivo: $env:K6_WEB_DASHBOARD="true" y agrega --service-ports -> http://localhost:5665
+```
+
+Qué hace `k6/canary.js`:
+
+- **Un VU = un usuario** con `X-User-Id: k6-user-N` estable, así el plugin canary puede mantenerlo en su versión (afinidad).
+- **Flujo de negocio**: catálogo → crear carrito → agregar producto → ver carrito → checkout opcional. Como v1 y v2 comparten Postgres, un carrito creado en Spring se lee en Quarkus sin problema: el check `mismo carrito` lo comprueba.
+- **Think time** aleatorio entre pasos (0,5 a 2 s): sin pausas no simulas personas sino un ataque.
+- **Por versión**: cada respuesta se etiqueta con `X-Service-Runtime`, así k6 mide errores y latencia de v1 y v2 por separado (`canary_errors`, `canary_latency`).
+- **Thresholds** (criterios de aceptación): fallas técnicas < 1 %, p95 < 500 ms, checks > 99 %, y v2 con < 1 % de errores y p95 < 300 ms. Si v2 pasa del 5 % de errores, k6 **aborta** la prueba: es el mismo criterio que usarías para el rollback. k6 sale con código ≠ 0 si un threshold falla, así que sirve como *quality gate* en CI.
+- **429 y 422 no son fallas técnicas**: el 429 es Kong protegiendo (se mide aparte, `rate_limited`) y el 422 es una regla de negocio (sin stock).
+- Las métricas van a Prometheus (remote write) y aparecen en la fila **"Prueba de carga k6"** del dashboard, junto a lo que mide Kong.
+
+**Buenas prácticas de pruebas de carga** (y dónde las aplica este script):
+
+| Tipo | Para qué | Aquí |
+|---|---|---|
+| **Smoke** | Validar script y entorno con carga mínima | `SCENARIO=smoke` (por defecto) |
+| **Load** | Comportamiento con la carga normal esperada | `load`: rampa 1 min, meseta, bajada |
+| **Stress** | Encontrar el punto de quiebre por encima de lo normal | `stress`: hasta ~40 flujos/s; verás 429 del rate limiting |
+| **Spike** | Pico súbito y recuperación | `spike` |
+| **Soak** | Fugas (memoria, conexiones) con carga moderada por horas | `soak` (30 min por defecto; útil para comparar JVM vs Quarkus nativo) |
+
+- **Modelo abierto vs cerrado**: los escenarios load/stress/spike/soak usan `arrival-rate` (k6 inicia N flujos por segundo aunque el sistema se ponga lento, como usuarios reales). El modelo cerrado (`vus`) esconde la degradación porque los usuarios esperan.
+- **Rampa de subida y bajada**: nunca arranques en frío con toda la carga; mide en la meseta.
+- **Datos de prueba**: usa SKUs con stock alto y checkout opcional; el checkout gasta inventario real de la base compartida. Para repetir, reinicia la base de cart-service (`docker compose down -v`).
+- **Mide desde los dos lados**: k6 (lo que siente el cliente) y Kong/backends (lo que pasa adentro). La diferencia es red + gateway.
+- **Un solo origen = una sola IP**: el rate limiting es por IP (80 req/s), así que k6 lo alcanza antes que cientos de clientes reales. En stress es lo que queremos ver; para medir capacidad pura, sube el límite por PR o usa `limit_by: header`.
+- **Nunca contra producción ni contra un cliente sin acuerdo escrito** (ventana, volumen, contactos y criterio de parada). Una prueba de carga no avisada es indistinguible de un ataque DoS.
+- **Corre el generador cerca pero fuera del sistema bajo prueba**: aquí comparten tu equipo, así que los números sirven para comparar v1 vs v2, no como capacidad absoluta.
+
+### 9. Insomnia
 
 - **Import rápido:** Insomnia > Import > `insomnia/canary-collection.yaml` (colección y entorno) u `openapi/cart-api.yaml` (contrato de cart-service, copia de su `api/openapi.yaml`).
 - **Git Sync:** desde Insomnia 12.6 cada proyecto Git Sync es un repositorio Git completo. Si quieres usarlo, conviene un repo propio para el proyecto de Insomnia, no este.
 
-### 9. Limpieza
+### 10. Limpieza
 
 ```powershell
 docker compose --profile observability down          # data plane + observabilidad (-v borra métricas, logs y trazas)
@@ -252,6 +298,7 @@ scripts/sync-dashboard.sh      # plan/apply del dashboard de Konnect Analytics
 analytics/dashboard.json       # definición del dashboard (como código)
 observability/                 # perfil observability: OTel Collector, Prometheus, Tempo, Loki
 observability/grafana/         # datasources y dashboard "Canary release" provisionados como código
+k6/canary.js                   # prueba de carga: usuarios virtuales, flujo de compra, thresholds por versión
 .github/workflows/canary-release.yml        # PR: validate + diff | main: sync
 .github/workflows/analytics-dashboard.yml   # PR: plan | main: apply del dashboard
 insomnia/  openapi/            # pruebas visuales y contrato de cart-service
