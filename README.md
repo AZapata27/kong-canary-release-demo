@@ -33,6 +33,7 @@ flowchart LR
 | **Consumer** | La identidad de quien llama (app, persona o sistema). | Permite tratar distinto a cada cliente: credenciales, grupos, rate limits propios. Aquí `tester-ana` y `cliente-acme`. |
 | **key-auth** | Plugin que autentica por API key (header `apikey`) y resuelve el Consumer. | Sin identidad no hay canary por grupo: el gateway necesita saber *quién* llama. |
 | **ACL group** | Etiqueta de grupo colgada del Consumer (`acls`). | La evalúan el plugin `acl` (permitir/bloquear) y el `canary` con `hash: allow/deny` (quién va a v2). |
+| **Health checks activos y pasivos** | Activo: Kong sondea `/health/readiness`. Pasivo (circuit breaker): Kong cuenta fallos del tráfico real. | Sacan del reparto a la versión que falla; el plugin canary hace fallback a v1. Se ve en vivo con la demo de caos (sección 9). |
 | **decK** | CLI declarativa: compara un YAML con Kong y aplica las diferencias. | Permite GitOps: PR = diff, merge = sync. |
 | **select_tags** | Tag con el que decK marca y filtra lo que gestiona. | decK solo toca entidades `poc-canary`; no borra nada más del CP. |
 
@@ -228,6 +229,58 @@ Guion sugerido: con el loop corriendo, mergea un PR que pase los pesos de 95/5 a
 | **OTel Collector** | Agente que recibe, transforma y reenvía telemetría. | Desacopla a Kong de los backends: Kong habla OTLP y el collector decide si va a Tempo, Loki, Prometheus o a un SaaS. Aquí además **borra credenciales** de los logs (`apikey`, `Authorization`, cookies) y deriva la métrica por versión. |
 | **Prometheus / Loki / Tempo** | Bases de métricas, logs y trazas. | Equivalentes gestionados: Grafana Cloud, Amazon Managed Prometheus + CloudWatch/X-Ray, Azure Monitor, Google Cloud Monitoring/Trace, Datadog o Dynatrace. Cambiar de destino es cambiar el exporter del collector. |
 | **Provisioning de Grafana** | Datasources y dashboards definidos en archivos. | Nada se crea a mano: `observability/grafana/provisioning`. Si ajustas el dashboard en la UI, exporta el JSON y súbelo por PR. |
+| **Propagación W3C (`traceparent`)** | Header estándar con el trace id, el id del span padre y si la traza está muestreada. | Kong lo inyecta hacia cart-service (`propagation.inject: [w3c]`); el backend lo lee y sus spans quedan como hijos de `kong.balancer`. Sin propagación cada lado crea una traza distinta y no se pueden unir. |
+| **Baggage (W3C)** | Pares clave=valor que viajan con la traza (header `baggage`) de servicio en servicio. | Está activo en v1 y v2 (`tracecontext,baggage`) por si cart-service llama a otro servicio. Kong no copia el correlation id a baggage, por eso se lleva como atributo. No pongas datos sensibles: viaja en claro. |
+| **Correlation id** | Id de negocio de la request (`X-Request-ID`) que pone el plugin correlation-id. | Se busca igual en todos lados con el nombre `correlation_id`: access log de Kong (lo deriva el collector), logs y spans de v1 y v2. |
+| **MDC** | *Mapped Diagnostic Context*: un mapa por hilo que el logger agrega a cada línea. | v1 (Logback) y v2 (JBoss Logging) guardan ahí `trace_id`, `span_id` y `correlation_id`: cada log queda atado a su traza sin pasar ids por el código. |
+
+### Trazas de punta a punta: Kong → cart-service v1 / v2
+
+Antes la traza terminaba en `kong.balancer` porque los backends no estaban instrumentados. Ahora
+v1 (OpenTelemetry Java agent) y v2 (`quarkus-opentelemetry`) leen el `traceparent` de Kong y
+envían sus spans y logs al mismo collector (`host.docker.internal:4318`). Ver el README de
+cart-service.
+
+```mermaid
+sequenceDiagram
+  participant C as Cliente
+  participant K as Kong DP
+  participant S as cart-service v1/v2
+  participant O as OTel Collector
+  C->>K: GET /version
+  K->>S: traceparent: 00-<trace_id>-<span kong.balancer>-01<br/>X-Request-ID: <correlation id>
+  S-->>K: 200 + X-Service-Version
+  K-->>O: spans kong.* + access log (trace_id, correlation_id)
+  S-->>O: spans GET /version, SQL + logs (trace_id, correlation_id)
+  O-->>O: Tempo (una sola traza) / Loki
+```
+
+```powershell
+# 1. Kong: mergear el PR; el workflow canary-release corre deck gateway sync contra Konnect
+
+# 2. Collector y Grafana leen archivos montados: "up -d" NO los recarga, hay que reiniciarlos
+docker compose --profile observability up -d
+docker compose --profile observability restart otel-collector grafana
+
+# 3. cart-service (repo aparte): reconstruir y recrear v1 y v2 con la telemetría
+docker compose up -d --build --force-recreate cart-v1 cart-v2
+
+# 4. Generar tráfico y abrir Grafana -> Explore -> Tempo
+.\scripts\traffic.ps1 -Url http://localhost:8000/version -Users 5
+```
+
+Consultas útiles en Grafana → Explore:
+
+| Qué | Dónde | Consulta |
+|---|---|---|
+| Trazas que llegaron a v2 | Tempo (TraceQL) | `{resource.service.name="cart-service" && resource.service.version="2.0.0"}` |
+| La traza de un correlation id | Tempo | `{span.correlation_id="<X-Request-ID de la respuesta>"}` |
+| Todos los logs de un correlation id | Loki | `{service_name=~"kong-dp\|cart-service"} \| correlation_id="<id>"` |
+| Logs de la app con su traza | Loki | `{service_name="cart-service"}`: el botón *Ver traza en Tempo* sale del `trace_id` |
+
+Desde una traza, *Logs for this span* trae los logs de Kong y de cart-service de esa misma request.
+cart-service solo traza lo que Kong trazó (`parentbased_always_off`), así que con
+`KONG_TRACING_SAMPLING_RATE=0.1` también v1 y v2 guardan el 10 %.
 
 Notas:
 
@@ -244,15 +297,55 @@ Notas:
 # 1) Smoke: ¿funciona todo? (2 usuarios, 30 s). Córrelo siempre primero.
 docker compose --profile observability --profile loadtest run --rm k6 run /scripts/canary.js
 
-# 2) Load: carga normal (~10 flujos de compra/s ≈ 50 req/s) durante el canary. Mueve los pesos mientras corre.
+# 2) Load: carga normal (~10 flujos de compra/s ≈ 50 req/s). Mueve los pesos mientras corre.
 docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e DURATION=10m /scripts/canary.js
 
-# 3) Variante plugin canary (afinidad por usuario): mismo flujo por /plugin
-docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e PATH_PREFIX=/plugin /scripts/canary.js
+# Elige la VARIANTE del canary con -e TARGET:
+#   weighted (por defecto)  /products, /carts...      pesos del Upstream (95/5, 50/50...): reparte por request
+#   plugin                  /plugin/products...       plugin canary: 20 % de USUARIOS, sticky por X-User-Id
+#   header                  X-Canary: always          ruta A/B: todo a v2
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e TARGET=plugin /scripts/canary.js
 
 # Otros: -e SCENARIO=stress | spike | soak ; -e CHECKOUT_RATIO=0.1 (10 % hace checkout y gasta stock)
-# Dashboard web de k6 en vivo: $env:K6_WEB_DASHBOARD="true" y agrega --service-ports -> http://localhost:5665
 ```
+
+Con `TARGET=plugin` k6 además valida la afinidad: `users_on_v2` (debe acercarse al 20 % configurado; con pocos usuarios varía) y el threshold `affinity_breaks: count==0` (ningún usuario ve v1 y v2 mezcladas; si pasa, la prueba falla). Ojo: el 20 % del plugin es de **usuarios**, no de requests; sin `TARGET=plugin` k6 va a la ruta por pesos y ves el % del Upstream (por ejemplo 5 %).
+
+Si `affinity_breaks` sale mayor que 0, k6 imprime `afinidad rota: k6-user-N quarkus -> spring-boot a las <hora>`. La causa más común es `upstream_fallback: true`: si el health check activo marca v2 como no sano un momento (por ejemplo dos timeouts de `/health/readiness`), los usuarios de v2 pasan a v1 y vuelven cuando v2 sana, es decir, 2 cambios por usuario. Es el fallback funcionando, no un error del plugin. Para confirmarlo:
+
+```powershell
+# ¿Kong marcó v2 como no sano durante la prueba?
+docker logs kong-dp 2>&1 | Select-String "unhealthy|healthy"
+```
+
+En Grafana (Explore → Loki) el recorrido de un usuario: `{service_name="kong-dp"} | canary_user="k6-user-12"`, y en el dashboard del canary el panel "Targets caídos".
+
+**Ver los resultados de k6: dos opciones nativas**
+
+| | Opción 1: web dashboard de k6 | Opción 2: dashboard oficial de k6 en Grafana |
+|---|---|---|
+| Qué es | UI que trae el binario de k6, sin instalar nada | Dashboard "k6 OpenTelemetry Prometheus" del repo grafana/k6, provisionado como código |
+| Dónde | http://localhost:5665 mientras corre + reporte HTML al terminar | Grafana → carpeta Kong PoC → "k6 · OpenTelemetry (dashboard oficial de k6)" |
+| Fuerte en | Reporte autocontenido para enviar a un cliente; cero infraestructura | Histórico, comparar corridas (`testid`), junto a las métricas de Kong y del canary |
+| Débil en | Solo vive durante la prueba (o el HTML); no cruza con Kong | Necesita el perfil observability |
+
+```powershell
+# Opción 1: web dashboard en vivo + reporte HTML en k6\reports\
+$env:K6_WEB_DASHBOARD="true"; $env:K6_WEB_DASHBOARD_EXPORT="/reports/load-plugin.html"
+docker compose --profile observability --profile loadtest run --rm --service-ports k6 run -e SCENARIO=load -e TARGET=plugin /scripts/canary.js
+start http://localhost:5665            # mientras corre
+start .\k6\reports\load-plugin.html    # al terminar
+Remove-Item Env:K6_WEB_DASHBOARD, Env:K6_WEB_DASHBOARD_EXPORT
+
+# Opción 2: dashboard oficial en Grafana (corre k6 normal y filtra por "Test ID", p. ej. load-plugin)
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e TARGET=plugin /scripts/canary.js
+start "http://localhost:3000/d/k6-otel-oficial"
+```
+
+`--service-ports` es necesario en la opción 1 porque `docker compose run` no publica puertos por defecto. El dashboard oficial viene de `grafana/k6` (`examples/docker-compose/opentelemetry`, licencia AGPL-3.0 del repo); se le corrigieron dos nombres de métricas (`k6_http_reqs`, `k6_dropped_iterations`) para que coincidan con lo que exporta k6 2.4.
+
+**Requests muy lentas o `dropped_iterations`**: k6 corta cada request a los 10 s (`-e REQUEST_TIMEOUT=10s`; el valor por defecto de k6 y de Kong hacia el upstream es 60 s). Una request colgada retiene a un usuario virtual y k6 se queda sin VUs para iniciar iteraciones (`dropped_iterations`). Para encontrar la causa, en Grafana → Explore → Tempo busca `{resource.service.name="kong-dp" && duration > 5s}`: el span `kong.balancer` dice a qué versión (puerto 8081/8082) fue y cuánto tardó el backend.
+
 
 Qué hace `k6/canary.js`:
 
@@ -262,7 +355,7 @@ Qué hace `k6/canary.js`:
 - **Por versión**: cada respuesta se etiqueta con `X-Service-Runtime`, así k6 mide errores y latencia de v1 y v2 por separado (`canary_errors`, `canary_latency`).
 - **Thresholds** (criterios de aceptación): fallas técnicas < 1 %, p95 < 500 ms, checks > 99 %, y v2 con < 1 % de errores y p95 < 300 ms. Si v2 pasa del 5 % de errores, k6 **aborta** la prueba: es el mismo criterio que usarías para el rollback. k6 sale con código ≠ 0 si un threshold falla, así que sirve como *quality gate* en CI.
 - **429 y 422 no son fallas técnicas**: el 429 es Kong protegiendo (se mide aparte, `rate_limited`) y el 422 es una regla de negocio (sin stock).
-- Las métricas van a Prometheus (remote write) y aparecen en la fila **"Prueba de carga k6"** del dashboard, junto a lo que mide Kong.
+- Las métricas salen por **OpenTelemetry** (`--out opentelemetry`, OTLP gRPC) al mismo OTel Collector que recibe a Kong, que las expone a Prometheus; aparecen en la fila **"Prueba de carga k6"** del dashboard, junto a lo que mide Kong.
 
 **Buenas prácticas de pruebas de carga** (y dónde las aplica este script):
 
@@ -282,15 +375,63 @@ Qué hace `k6/canary.js`:
 - **Nunca contra producción ni contra un cliente sin acuerdo escrito** (ventana, volumen, contactos y criterio de parada). Una prueba de carga no avisada es indistinguible de un ataque DoS.
 - **Corre el generador cerca pero fuera del sistema bajo prueba**: aquí comparten tu equipo, así que los números sirven para comparar v1 vs v2, no como capacidad absoluta.
 
-### 9. Insomnia
+### 9. Demo de caos: v2 falla y Kong la saca del reparto
+
+Toxiproxy (Shopify) es un proxy TCP que está **siempre** entre Kong y cart v2 (`kong-dp → toxiproxy:18082 → host.docker.internal:8082`). Sin caos es transparente (< 1 ms). `scripts/chaos.ps1` le inyecta fallos en vivo por su API (`localhost:8474`, solo accesible desde tu equipo) y marca el inicio y el fin en Grafana (franjas rojas "Caos").
+
+**Conceptos**
+
+| Concepto | Qué hace en Kong | Aquí |
+|---|---|---|
+| **Health check activo** | Kong llama a `/health/readiness` de cada Target cada pocos segundos, haya tráfico o no. | Sano: cada 3 s. Caído: cada 2 s. Fuera con 2 fallos de conexión, 2 respuestas de error o 3 timeouts (> 2 s). Vuelve con 2 chequeos OK seguidos. Es lo único que **devuelve** un Target al reparto. |
+| **Health check pasivo (circuit breaker)** | Kong mira las respuestas del tráfico real: si un Target acumula fallos lo saca al instante, sin esperar al chequeo activo. Es el "interruptor" que abre el circuito para dejar de golpear un backend roto. | Fuera con 2 conexiones fallidas, 3 timeouts o 5 respuestas 500/503 seguidas. |
+| **Fallback del plugin canary** | `upstream_fallback: true`: si el Upstream de v2 no tiene Targets sanos, los usuarios del canary van a v1. | Los usuarios de v2 pasan a v1 mientras dure el caos y vuelven solos cuando v2 sana. |
+| **Reparto por pesos** | El balanceador simplemente deja de elegir el Target caído; con `retries` Kong reintenta en el otro Target. | En la ruta por pesos el cliente casi no ve errores: Kong reintenta en v1. |
+
+Lento no es caído: 300 ms de más no llegan al timeout de 2 s, así que **no** hay redirección (modo `latency`). Para que Kong saque a v2 tiene que rechazar conexiones (`down`) o pasar del timeout (`slow`).
+
+**Pasos de la demo** (tres ventanas de PowerShell)
+
+```powershell
+# 0. Una vez, tras el merge: Kong apunta a Toxiproxy (lo aplica el workflow de decK) y el compose lo levanta
+git pull
+docker compose --profile observability up -d
+start "http://localhost:3000/d/kong-canary-release"
+
+# 1. Ventana A: carga con usuarios sticky del plugin (CHAOS=true relaja los thresholds: se esperan cambios de versión)
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e TARGET=plugin -e CHAOS=true -e DURATION=10m /scripts/canary.js
+
+# 2. Ventana B, con la carga estable (~2 min): romper v2
+.\scripts\chaos.ps1 down              # o: .\scripts\chaos.ps1 slow   |   .\scripts\chaos.ps1 latency
+.\scripts\chaos.ps1 status            # Toxiproxy + salud de Targets según Kong
+
+# 3. Ver en Grafana: "Salud de cada Target" cae, "Usuarios por versión" pasa todo a v1, franja roja "Caos ON"
+#    Ventana C (opcional): docker logs -f kong-dp 2>&1 | Select-String "healthcheck"
+
+# 4. Recuperar v2 (o usa -Seconds 60 en el paso 2 para que vuelva sola)
+.\scripts\chaos.ps1 off
+```
+
+Qué esperar. Los tiempos y la ruta por pesos los medí con Kong 3.15 DB-less y backends simulados; la fila del plugin es lo esperado según su configuración, porque el plugin canary es Enterprise y no estaba en esa prueba:
+
+| Modo | Qué rompe | Kong saca a v2 | El usuario ve |
+|---|---|---|---|
+| `down` | Conexiones rechazadas | Al instante con tráfico (pasivo: 2 fallos); ~6 s solo con el activo | Ruta por pesos: 0 errores (reintento en v1). Plugin: unos pocos 502 de usuarios de v2 hasta que abre el circuito; luego fallback a v1 |
+| `slow` | +3000 ms (`-LatencyMs`) | ~10 s (3 timeouts del activo) | Requests lentas a v2 hasta que sale del reparto |
+| `latency` | +300 ms | Nunca: no llega al timeout | Panel de latencia de v2 sube; el reparto no cambia |
+| `off` | — | Vuelve en ~3-6 s (2 chequeos OK) | Los usuarios sticky de v2 regresan a v2 |
+
+En k6 con `TARGET=plugin`, cada usuario de v2 suma 2 en `affinity_breaks` (v2 → v1 → v2): es el fallback funcionando.
+
+### 10. Insomnia
 
 - **Import rápido:** Insomnia > Import > `insomnia/canary-collection.yaml` (colección y entorno) u `openapi/cart-api.yaml` (contrato de cart-service, copia de su `api/openapi.yaml`).
 - **Git Sync:** desde Insomnia 12.6 cada proyecto Git Sync es un repositorio Git completo. Si quieres usarlo, conviene un repo propio para el proyecto de Insomnia, no este.
 
-### 10. Limpieza
+### 11. Limpieza
 
 ```powershell
-docker compose --profile observability down          # data plane + observabilidad (-v borra métricas, logs y trazas)
+docker compose --profile observability down          # data plane + Toxiproxy + observabilidad (-v borra métricas, logs y trazas)
 cd $HOME\dev\cart-service; docker compose down      # backends (agrega -v para borrar la base)
 ```
 
@@ -305,6 +446,8 @@ kong/kong.yaml                 # estado deseado de Kong (fuente de verdad)
 docker-compose.yml             # capa 2: data plane híbrido (los backends van en el repo cart-service)
 scripts/set-canary.ps1|.sh     # cambia pesos (y opcionalmente push)
 scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
+scripts/chaos.ps1              # demo de caos: rompe/recupera v2 vía Toxiproxy y anota en Grafana
+chaos/toxiproxy.json           # proxy de Toxiproxy entre Kong y cart v2
 scripts/new-dp-cert.ps1        # llave + certificado del DP (openssl en Docker)
 scripts/bootstrap-konnect.sh   # alternativa bash a konnect-iac-poc
 scripts/sync-dashboard.sh      # plan/apply del dashboard de Konnect Analytics
@@ -313,6 +456,7 @@ analytics/dashboard.json       # definición del dashboard (como código)
 observability/                 # perfil observability: OTel Collector, Prometheus, Tempo, Loki
 observability/grafana/         # datasources y dashboard "Canary release" provisionados como código
 k6/canary.js                   # prueba de carga: usuarios virtuales, flujo de compra, thresholds por versión
+k6/reports/                    # reportes HTML del web dashboard de k6 (ignorados por Git)
 .github/workflows/canary-release.yml        # PR: validate + diff | main: sync
 .github/workflows/analytics-dashboard.yml   # PR: plan | main: apply del dashboard
 insomnia/  openapi/            # pruebas visuales y contrato de cart-service

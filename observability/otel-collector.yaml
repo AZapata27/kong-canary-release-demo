@@ -1,8 +1,10 @@
-# OpenTelemetry Collector: recibe la telemetría del plugin opentelemetry de Kong (OTLP/HTTP :4318),
+# OpenTelemetry Collector: recibe la telemetría del plugin opentelemetry de Kong y de cart-service
+# v1/v2 (OTLP/HTTP :4318, publicado en el host: los backends llegan por host.docker.internal),
 # la limpia y la reparte:
 #   trazas        -> Tempo
 #   logs          -> Loki (access logs de cada request + logs de runtime del data plane)
 #   access logs   -> conector count -> métrica kong_canary_requests_total (por versión) -> Prometheus
+#   métricas OTLP -> Prometheus (las de k6: --out opentelemetry)
 #
 # Por qué el conector count: el plugin prometheus de Kong cuenta por Service/Route, NO por Target.
 # El access log de Kong sí trae los headers de respuesta X-Service-Runtime / X-Service-Version que pone
@@ -62,6 +64,9 @@ processors:
           - set(attributes["canary.runtime"], Split(attributes["http.response.header.x-service-runtime"], "/")[0]) where attributes["http.response.header.x-service-runtime"] != nil
           - set(attributes["canary.version"], attributes["http.response.header.x-service-version"]) where attributes["http.response.header.x-service-version"] != nil
           - set(attributes["canary.user"], attributes["http.request.header.x-user-id"]) where attributes["http.request.header.x-user-id"] != nil
+          # Correlation id del plugin correlation-id (X-Request-ID) con el MISMO nombre que usan los
+          # logs y spans de cart-service: correlation_id="..." sirve igual en Kong, v1 y v2.
+          - set(attributes["correlation_id"], attributes["http.request.header.x-request-id"]) where attributes["correlation_id"] == nil and attributes["http.request.header.x-request-id"] != nil
           # Clase del código HTTP (2xx, 4xx, 5xx): baja cardinalidad para la métrica.
           - set(attributes["canary.status_class"], Concat([Substring(Format("%d", [attributes["http.response.status_code"]]), 0, 1), "xx"], "")) where attributes["http.response.status_code"] != nil
 
@@ -93,6 +98,12 @@ exporters:
     endpoint: http://loki:3100/otlp    # Loki 3 recibe OTLP nativo: atributos -> structured metadata
   prometheus:
     endpoint: 0.0.0.0:8889             # Prometheus lo raspa (scrape)
+  # Métricas de k6 SIN sufijos de unidad/tipo (k6_http_req_duration_bucket, k6_http_reqs...):
+  # son los nombres que espera el dashboard oficial de k6 para OpenTelemetry (repo grafana/k6,
+  # examples/docker-compose/opentelemetry), que allá usa add_metric_suffixes = false.
+  prometheus/k6:
+    endpoint: 0.0.0.0:8890
+    translation_strategy: UnderscoreEscapingWithoutSuffixes
 
 extensions:
   health_check:
@@ -113,3 +124,8 @@ service:
       receivers: [count]
       processors: [deltatocumulative, batch]
       exporters: [prometheus]
+    # k6 (y cualquier app que hable OTLP) envía métricas al collector; Prometheus las raspa en :8889.
+    metrics/otlp:
+      receivers: [otlp]
+      processors: [memory_limiter, deltatocumulative, batch]
+      exporters: [prometheus/k6]

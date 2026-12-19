@@ -97,7 +97,26 @@
     ]
   },
   "annotations": {
-    "list": []
+    "list": [
+      {
+        "name": "Caos (Toxiproxy)",
+        "enable": true,
+        "iconColor": "red",
+        "hide": false,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "target": {
+          "type": "tags",
+          "tags": [
+            "chaos"
+          ],
+          "matchAny": true,
+          "limit": 100
+        }
+      }
+    ]
   },
   "links": [],
   "panels": [
@@ -113,7 +132,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Canary release con Kong** · v1 = Spring Boot (puerto 8081) · v2 = Quarkus (puerto 8082) · misma base Postgres. El reparto se cuenta por la versión que **realmente respondió** (headers `X-Service-Runtime`/`X-Service-Version` en el access log OTLP de Kong), no por el peso configurado. Mueve el canary con `.\\scripts\\set-canary.ps1 50 -Push` (o un PR) y mira cómo cambian las curvas en ~10-20 s."
+        "content": "**Canary release con Kong** · v1 = Spring Boot (puerto 8081) · v2 = Quarkus (puerto 8082, vía Toxiproxy :18082) · misma base Postgres. El reparto se cuenta por la versión que **realmente respondió** (headers `X-Service-Runtime`/`X-Service-Version` en el access log OTLP de Kong), no por el peso configurado. Mueve el canary con `.\\scripts\\set-canary.ps1 50 -Push` (o un PR) y mira cómo cambian las curvas en ~10-20 s. Las franjas rojas marcan la demo de caos (`.\\scripts\\chaos.ps1`)."
       }
     },
     {
@@ -1580,7 +1599,7 @@
     {
       "type": "table",
       "title": "Trazas recientes: span del balanceador (Target elegido)",
-      "description": "TraceQL en Tempo. net.peer.port 8081 = v1, 8082 = v2. Click en el traceID para ver la traza completa.",
+      "description": "TraceQL en Tempo. net.peer.port 8081 = v1, 18082 = v2 (pasa por Toxiproxy). Click en el traceID para ver la traza completa.",
       "id": 22,
       "gridPos": {
         "h": 10,
@@ -1603,7 +1622,8 @@
           "limit": 20,
           "tableType": "spans",
           "spss": 1,
-          "query": "{resource.service.name=\"kong-dp\" && span:name=\"kong.balancer\"} | select(span.net.peer.port, span.peer.service)"
+          "query": "{resource.service.name=\"kong-dp\" && span:name=\"kong.balancer\"} | select(span.net.peer.port, span.peer.service)",
+          "expr": ""
         }
       ],
       "fieldConfig": {
@@ -1711,7 +1731,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(k6_iterations_total{testid=~\"$testid\"}[$__rate_interval]))",
+          "expr": "sum(rate(k6_iterations{testid=~\"$testid\"}[$__rate_interval]))",
           "legendFormat": "flujos de compra/s",
           "refId": "A",
           "range": true,
@@ -1722,7 +1742,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(k6_http_reqs_total{testid=~\"$testid\"}[$__rate_interval]))",
+          "expr": "sum(rate(k6_http_reqs{testid=~\"$testid\"}[$__rate_interval]))",
           "legendFormat": "requests/s",
           "refId": "B",
           "range": true,
@@ -1765,7 +1785,7 @@
     {
       "type": "timeseries",
       "title": "k6: latencia p95 por versión (medida por el cliente)",
-      "description": "Incluye red y Kong. Compárala con la latencia upstream de arriba: la diferencia es lo que agrega el gateway.",
+      "description": "p95 calculado del histograma OTLP que envía k6 (buckets 0, 5, 10, 25, 50 ms...: aproximado en latencias muy bajas). Incluye red y Kong; compárala con la latencia upstream de arriba.",
       "id": 26,
       "gridPos": {
         "h": 7,
@@ -1783,7 +1803,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (runtime) (k6_canary_latency_p95{runtime!=\"none\",testid=~\"$testid\"})",
+          "expr": "histogram_quantile(0.95, sum by (le, runtime) (rate(k6_canary_latency_bucket{runtime!=\"none\",testid=~\"$testid\"}[$__rate_interval])))",
           "legendFormat": "{{runtime}}",
           "refId": "A",
           "range": true,
@@ -1792,7 +1812,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "ms",
           "custom": {
             "drawStyle": "line",
             "lineWidth": 2,
@@ -1865,7 +1885,7 @@
     {
       "type": "timeseries",
       "title": "k6: checks y fallas",
-      "description": "checks = validaciones de negocio OK; http_req_failed = fallas técnicas (5xx, timeouts); rate_limited = 429 de Kong.",
+      "description": "Las métricas Rate de k6 llegan por OTLP como un contador con condition=nonzero|zero. checks = validaciones OK; fallas técnicas = http_req_failed; 429 = rate limiting de Kong.",
       "id": 27,
       "gridPos": {
         "h": 7,
@@ -1883,8 +1903,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "min(k6_checks_rate{testid=~\"$testid\"})",
-          "legendFormat": "peor check (% OK)",
+          "expr": "sum(rate(k6_checks_total{condition=\"nonzero\",testid=~\"$testid\"}[$__rate_interval])) / sum(rate(k6_checks_total{testid=~\"$testid\"}[$__rate_interval]))",
+          "legendFormat": "checks OK",
           "refId": "A",
           "range": true,
           "instant": false
@@ -1894,7 +1914,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(k6_http_reqs_total{expected_response=\"false\",testid=~\"$testid\"}[$__rate_interval])) / sum(rate(k6_http_reqs_total{testid=~\"$testid\"}[$__rate_interval])) or vector(0)",
+          "expr": "sum(rate(k6_http_req_failed_total{condition=\"nonzero\",testid=~\"$testid\"}[$__rate_interval])) / sum(rate(k6_http_req_failed_total{testid=~\"$testid\"}[$__rate_interval])) or vector(0)",
           "legendFormat": "fallas técnicas",
           "refId": "B",
           "range": true,
@@ -1905,7 +1925,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(k6_http_reqs_total{status=\"429\",testid=~\"$testid\"}[$__rate_interval])) / sum(rate(k6_http_reqs_total{testid=~\"$testid\"}[$__rate_interval])) or vector(0)",
+          "expr": "sum(rate(k6_rate_limited_total{condition=\"nonzero\",testid=~\"$testid\"}[$__rate_interval])) / sum(rate(k6_rate_limited_total{testid=~\"$testid\"}[$__rate_interval])) or vector(0)",
           "legendFormat": "429 (rate limit)",
           "refId": "C",
           "range": true,
@@ -1945,6 +1965,136 @@
           "mode": "multi",
           "sort": "desc"
         }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "k6: % de usuarios que cayeron en v2",
+      "description": "Primera versión que vio cada usuario virtual. Con TARGET=plugin y percentage 20 debe acercarse a 20 % (con pocos usuarios varía). Con TARGET=weighted refleja el peso del Upstream.",
+      "id": 28,
+      "gridPos": {
+        "h": 5,
+        "w": 12,
+        "x": 0,
+        "y": 60
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * sum(k6_users_on_v2_total{condition=\"nonzero\",testid=~\"$testid\"}) / sum(k6_users_on_v2_total{testid=~\"$testid\"})",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "#FF9830",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "k6: cambios de versión de un mismo usuario",
+      "description": "Veces que un usuario que ya estaba en una versión recibió la otra. Con el plugin canary (sticky) debe ser 0; con pesos es normal que crezca.",
+      "id": 29,
+      "gridPos": {
+        "h": 5,
+        "w": 12,
+        "x": 12,
+        "y": 60
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(k6_affinity_breaks{testid=~\"$testid\"}) or vector(0)",
+          "refId": "A",
+          "range": true,
+          "instant": false,
+          "legendFormat": ""
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
       }
     }
   ]
