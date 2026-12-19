@@ -208,3 +208,30 @@ consumers:
     keyauth_credentials:
       - key: demo-key-cliente-acme
 
+# Plugins GLOBALES (sin service/route): aplican a todo el tráfico del data plane.
+# Alimentan el perfil observability de docker-compose (Grafana, Prometheus, Tempo, Loki).
+plugins:
+  # Prometheus: métricas del gateway en formato Prometheus, expuestas en la Status API del DP
+  # (http://localhost:8100/metrics). Cuenta por Service/Route/código; por Target solo reporta salud.
+  - name: prometheus
+    config:
+      status_code_metrics: true       # kong_http_requests_total{service,route,code,source}: 429 y 5xx
+      latency_metrics: true           # histogramas kong_request/upstream/kong_latency_ms
+      bandwidth_metrics: true         # kong_bandwidth_bytes
+      upstream_health_metrics: true   # kong_upstream_target_health: salud de cada Target (v1/v2)
+      per_consumer: false             # true agrega el label consumer (más cardinalidad)
+  # OpenTelemetry: trazas (span kong.balancer con IP:puerto del Target), access logs (cada request
+  # con headers, ruta, latencias y la versión que respondió) y logs de runtime del DP, por OTLP/HTTP.
+  # otel-collector es el nombre del contenedor en la red de docker compose (perfil observability).
+  # Si el perfil no está levantado, Kong sigue sirviendo tráfico y solo registra avisos de envío.
+  - name: opentelemetry
+    config:
+      traces_endpoint: http://otel-collector:4318/v1/traces
+      logs_endpoint: http://otel-collector:4318/v1/logs
+      access_logs:
+        endpoint: http://otel-collector:4318/v1/logs
+      resource_attributes:
+        service.name: kong-dp               # así aparece en Tempo y Loki
+        deployment.environment: poc-canary
+      propagation:
+        default_format: w3c                 # inyecta traceparent hacia cart-service

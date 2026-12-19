@@ -1,0 +1,115 @@
+# OpenTelemetry Collector: recibe la telemetría del plugin opentelemetry de Kong (OTLP/HTTP :4318),
+# la limpia y la reparte:
+#   trazas        -> Tempo
+#   logs          -> Loki (access logs de cada request + logs de runtime del data plane)
+#   access logs   -> conector count -> métrica kong_canary_requests_total (por versión) -> Prometheus
+#
+# Por qué el conector count: el plugin prometheus de Kong cuenta por Service/Route, NO por Target.
+# El access log de Kong sí trae los headers de respuesta X-Service-Runtime / X-Service-Version que pone
+# cart-service, así que contamos por la versión REAL que respondió (no por el peso configurado).
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 400
+  batch: {}
+  # El conector count emite deltas ("+N desde el último envío"); Prometheus espera contadores
+  # acumulados. Sin este processor el exporter solo muestra el último delta y el reparto sale mal.
+  deltatocumulative: {}
+  # Seguridad: el access log de Kong incluye TODOS los headers de la request. Borramos credenciales
+  # antes de guardar nada (API keys de key-auth, tokens, cookies). Aunque sea local: la demo se
+  # proyecta en pantalla y Loki guarda 72 h.
+  transform/redact:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - delete_key(attributes, "http.request.header.authorization")
+          - delete_key(attributes, "http.request.header.proxy-authorization")
+          - delete_key(attributes, "http.request.header.apikey")
+          - delete_key(attributes, "http.request.header.x-api-key")
+          - delete_key(attributes, "http.request.header.cookie")
+          - delete_key(attributes, "http.response.header.set-cookie")
+  # Volumen: cada access log trae ~120 atributos (~4-5 KB), muchos son la config estática de la
+  # Route/Service (ids, timeouts, created_at...). Los quitamos: Loki guarda menos y consulta más rápido.
+  transform/slim:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - delete_matching_keys(attributes, "^kong\\.route\\.(id|ws_id|created_at|updated_at|regex_priority|https_redirect_status_code|path_handling|preserve_host|strip_path|request_buffering|response_buffering|service\\.id|protocols\\..*|methods\\..*|paths\\..*|headers\\..*)$")
+          - delete_matching_keys(attributes, "^kong\\.service\\.(id|ws_id|created_at|updated_at|enabled|connect_timeout|read_timeout|write_timeout|retries|protocol|path)$")
+          - delete_matching_keys(attributes, "^kong\\.latency\\.third_party\\..*$")
+          - delete_matching_keys(attributes, "^kong\\.upstream\\.try\\.[0-9]+\\.balancer_(start|start_ns|latency_ns)$")
+          - delete_matching_keys(attributes, "^http\\.response\\.header\\.(date|connection|via|server|content-length)$")
+          - delete_key(attributes, "kong.workspace.id")
+  # Atributos cortos y estables para el dashboard y para el conector count.
+  transform/canary:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        conditions:
+          - attributes["log.type"] == "access"
+        statements:
+          # "spring-boot/3.5.9" -> "spring-boot" ; "quarkus/3.33.0" -> "quarkus"
+          - set(attributes["canary.runtime"], Split(attributes["http.response.header.x-service-runtime"], "/")[0]) where attributes["http.response.header.x-service-runtime"] != nil
+          - set(attributes["canary.version"], attributes["http.response.header.x-service-version"]) where attributes["http.response.header.x-service-version"] != nil
+          - set(attributes["canary.user"], attributes["http.request.header.x-user-id"]) where attributes["http.request.header.x-user-id"] != nil
+          # Clase del código HTTP (2xx, 4xx, 5xx): baja cardinalidad para la métrica.
+          - set(attributes["canary.status_class"], Concat([Substring(Format("%d", [attributes["http.response.status_code"]]), 0, 1), "xx"], "")) where attributes["http.response.status_code"] != nil
+
+connectors:
+  count:
+    logs:
+      kong.canary.requests:
+        description: Requests servidas por Kong, por versión real del backend (headers X-Service-Runtime y X-Service-Version).
+        conditions:
+          - attributes["log.type"] == "access"
+        attributes:
+          - key: kong.route.name
+            default_value: none
+          - key: canary.runtime
+            default_value: none        # none = Kong respondió sin llegar al backend (p. ej. 429)
+          - key: canary.version
+            default_value: none
+          - key: canary.status_class
+            default_value: none
+          - key: kong.response.source
+            default_value: none        # kong | upstream | error
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp    # Loki 3 recibe OTLP nativo: atributos -> structured metadata
+  prometheus:
+    endpoint: 0.0.0.0:8889             # Prometheus lo raspa (scrape)
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/tempo]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/redact, transform/slim, transform/canary, batch]
+      exporters: [otlphttp/loki, count]
+    metrics/canary:
+      receivers: [count]
+      processors: [deltatocumulative, batch]
+      exporters: [prometheus]
