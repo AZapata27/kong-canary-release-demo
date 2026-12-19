@@ -94,3 +94,32 @@ services:
           add:
             headers:
               - "X-Demo-Route:header-canary"
+
+  # Variante 3: plugin oficial Canary Release (Enterprise), en una ruta APARTE (/plugin/...)
+  # para no tocar el canary por pesos. El Service apunta a v1 y el plugin desvía un % a v2.
+  # Diferencia clave: hash por header X-User-Id => el MISMO usuario siempre cae en la MISMA
+  # versión (sticky), en vez del reparto aleatorio por request de los pesos del upstream.
+  # Prueba: .\scripts\traffic.ps1 -Url http://localhost:8000/plugin/version -Users 20
+  - name: cart-api-canary-plugin
+    host: host.docker.internal
+    port: 8081                 # v1 (Spring Boot) = versión estable
+    protocol: http
+    routes:
+      - name: cart-route-canary-plugin
+        paths: [/plugin]
+        strip_path: true       # /plugin/version -> /version en el backend
+        protocols: [http, https]
+        methods: [GET, POST, PUT, DELETE]
+    plugins:
+      - name: canary
+        config:
+          percentage: 20       # % de USUARIOS (no de requests) que van a v2
+          hash: header         # consumer | ip | header | allow | deny | none
+          hash_header: X-User-Id
+          upstream_host: host.docker.internal
+          upstream_port: 8082  # v2 (Quarkus) = canary
+      - name: response-transformer
+        config:
+          add:
+            headers:
+              - "X-Demo-Route:canary-plugin"
