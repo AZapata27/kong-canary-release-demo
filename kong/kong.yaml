@@ -36,6 +36,27 @@ upstreams:
       - target: host.docker.internal:8082 # canary:v2 (Quarkus)
         weight: 5
 
+  # Un Upstream por versión para la variante del plugin canary: cada una con su health check.
+  - name: cart-v1-upstream
+    healthchecks: &hc
+      active:
+        type: http
+        http_path: /health/readiness
+        healthy:
+          interval: 5
+          successes: 1
+        unhealthy:
+          interval: 5
+          http_failures: 2
+          tcp_failures: 2
+          timeouts: 2
+    targets:
+      - target: host.docker.internal:8081   # v1 (Spring Boot)
+  - name: cart-v2-upstream
+    healthchecks: *hc
+    targets:
+      - target: host.docker.internal:8082   # v2 (Quarkus)
+
 services:
   # Service = la API "lógica". Apunta al Upstream, no a un host fijo: así el canary es transparente.
   - name: cart-api
@@ -97,12 +118,17 @@ services:
 
   # Variante 3: plugin oficial Canary Release (Enterprise), en una ruta APARTE (/plugin/...)
   # para no tocar el canary por pesos. El Service apunta a v1 y el plugin desvía un % a v2.
-  # Diferencia clave: hash por header X-User-Id => el MISMO usuario siempre cae en la MISMA
-  # versión (sticky), en vez del reparto aleatorio por request de los pesos del upstream.
-  # Prueba: .\scripts\traffic.ps1 -Url http://localhost:8000/plugin/version -Users 20
+  # Buenas prácticas aplicadas:
+  #  - Afinidad (sticky) por X-User-Id: el MISMO usuario siempre cae en la MISMA versión.
+  #  - Cada versión detrás de su propio Upstream con health check activo, no un host suelto.
+  #  - upstream_fallback: si v2 no tiene targets sanos, sus usuarios vuelven a v1 solos.
+  #  - canary_by_header_name: QA fuerza la versión con X-Canary: always | never.
+  #  - El % lo sube un PR revisado (GitOps), no una rampa por tiempo (start/duration/steps),
+  #    porque el plugin no mira métricas: una rampa automática seguiría subiendo con v2 fallando.
+  # Prueba: .\scripts\traffic.ps1 -Url http://localhost:8000/plugin/version -Users 20 -Loop
   - name: cart-api-canary-plugin
-    host: host.docker.internal
-    port: 8081                 # v1 (Spring Boot) = versión estable
+    host: cart-v1-upstream     # versión estable
+    port: 8080                 # se ignora: el Target trae su puerto
     protocol: http
     routes:
       - name: cart-route-canary-plugin
@@ -113,11 +139,23 @@ services:
     plugins:
       - name: canary
         config:
-          percentage: 20       # % de USUARIOS (no de requests) que van a v2
+          percentage: 20       # % de USUARIOS (no de requests) en v2. En producción se empieza en 1-5 %.
           hash: header         # consumer | ip | header | allow | deny | none
-          hash_header: X-User-Id
-          upstream_host: host.docker.internal
-          upstream_port: 8082  # v2 (Quarkus) = canary
+          hash_header: X-User-Id   # con Consumers autenticados, mejor hash: consumer
+          upstream_host: cart-v2-upstream   # nombre de un Upstream de Kong => hereda su health check
+          upstream_fallback: true           # v2 sin targets sanos => la request va a v1
+          canary_by_header_name: X-Canary   # X-Canary: always => v2, never => v1 (QA / soporte)
+      - name: correlation-id
+        config:
+          header_name: X-Request-ID
+          generator: uuid#counter
+          echo_downstream: true
+      - name: rate-limiting    # misma protección que la ruta por pesos
+        config:
+          second: 80
+          limit_by: ip
+          policy: local
+          hide_client_headers: false
       - name: response-transformer
         config:
           add:
