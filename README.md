@@ -29,6 +29,7 @@ flowchart LR
 | **Target** | Una instancia real (`host:puerto`) con un `weight`. | Cambiar el peso es cambiar el % de tráfico. |
 | **Plugin** | Comportamiento añadido sin tocar el backend. | `correlation-id` (trazabilidad) y `response-transformer` (marca qué ruta respondió). |
 | **rate-limiting** | Plugin que limita peticiones por ventana de tiempo y responde `429`. | Protege a los backends durante el canary. Aquí: 80 req/s por IP, contador `local` en el data plane. `traffic.ps1` muestra los 429 en su propia columna. |
+| **canary** (Enterprise) | Plugin oficial Canary Release: desvía un % del tráfico de un Service a otro host/puerto. | A diferencia de los pesos del upstream, reparte por **usuario** (`hash: consumer \| ip \| header`), así que cada usuario se queda en una versión (sticky). También permite canary solo para grupos (`allow`/`deny`) y rampa automática por tiempo (`start`/`duration`/`steps`). Aquí está en la ruta aparte `/plugin`. |
 | **decK** | CLI declarativa: compara un YAML con Kong y aplica las diferencias. | Permite GitOps: PR = diff, merge = sync. |
 | **select_tags** | Tag con el que decK marca y filtra lo que gestiona. | decK solo toca entidades `poc-canary`; no borra nada más del CP. |
 
@@ -148,6 +149,15 @@ Variante A/B por header (testers internos siempre en v2):
 
 Rate limiting en vivo: el plugin `rate-limiting` de `cart-api` permite 80 req/s por IP. El loop manda ráfagas de 100 requests en ~1.2 s (~85 req/s), así que la columna `429` muestra unas cuantas respuestas rechazadas por Kong (no por el backend). Cambiar `second` en `kong/kong.yaml` por PR ajusta el límite en vivo.
 
+Variante con el plugin oficial **Canary Release** (ruta aparte `/plugin`, no afecta lo anterior). El 20 % de los **usuarios** (header `X-User-Id`) va a v2, y siempre los mismos:
+
+```powershell
+.\scripts\traffic.ps1 -Url http://localhost:8000/plugin/version -Users 20 -Loop
+# bash: USERS=20 LOOP=1 ./scripts/traffic.sh 100 http://localhost:8000/plugin/version
+```
+
+La línea agrega `usuarios en v2 N/20` (~4) y `mixtos`, que cuenta los usuarios que vieron v1 y v2 en la misma ronda: con afinidad debe ser 0. Con los pesos del upstream un usuario salta entre versiones; con el plugin no. Requiere que el plan de Konnect incluya plugins Enterprise.
+
 Observabilidad: Konnect > Analytics, filtrando por el control plane `poc-canary` y el service `cart-api`.
 
 ### 7. Insomnia
@@ -187,7 +197,7 @@ insomnia/  openapi/            # pruebas visuales y contrato de cart-service
 
 ## Siguientes pasos posibles
 
-- Plugin **Canary Release** (Enterprise): canary por porcentaje, por grupo de consumers o por tiempo, sin tocar pesos. Verificar que el plan de Konnect lo incluya.
+- Plugin **Canary Release**: probar `hash: allow` con `groups` (canary solo para un grupo ACL de testers) y la rampa automática `start`/`duration`/`steps`.
 - Rollback automático: un job que lea las métricas de errores de v2 y vuelva a `set-canary.sh 0`.
 - Afinidad por cliente: `algorithm: consistent-hashing` con `hash_on: header` (por ejemplo `X-Customer-Id`) para que cada cliente se quede en una versión durante el canary.
 - Publicar las imágenes de cart-service en un registry (GHCR) para no tener que construirlas localmente.
