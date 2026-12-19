@@ -231,15 +231,46 @@ Notas:
 # 1) Smoke: ¿funciona todo? (2 usuarios, 30 s). Córrelo siempre primero.
 docker compose --profile observability --profile loadtest run --rm k6 run /scripts/canary.js
 
-# 2) Load: carga normal (~10 flujos de compra/s ≈ 50 req/s) durante el canary. Mueve los pesos mientras corre.
+# 2) Load: carga normal (~10 flujos de compra/s ≈ 50 req/s). Mueve los pesos mientras corre.
 docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e DURATION=10m /scripts/canary.js
 
-# 3) Variante plugin canary (afinidad por usuario): mismo flujo por /plugin
-docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e PATH_PREFIX=/plugin /scripts/canary.js
+# Elige la VARIANTE del canary con -e TARGET:
+#   weighted (por defecto)  /products, /carts...      pesos del Upstream (95/5, 50/50...): reparte por request
+#   plugin                  /plugin/products...       plugin canary: 20 % de USUARIOS, sticky por X-User-Id
+#   header                  X-Canary: always          ruta A/B: todo a v2
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e TARGET=plugin /scripts/canary.js
 
 # Otros: -e SCENARIO=stress | spike | soak ; -e CHECKOUT_RATIO=0.1 (10 % hace checkout y gasta stock)
-# Dashboard web de k6 en vivo: $env:K6_WEB_DASHBOARD="true" y agrega --service-ports -> http://localhost:5665
 ```
+
+Con `TARGET=plugin` k6 además valida la afinidad: `users_on_v2` (debe acercarse al 20 % configurado; con pocos usuarios varía) y el threshold `affinity_breaks: count==0` (ningún usuario ve v1 y v2 mezcladas; si pasa, la prueba falla). Ojo: el 20 % del plugin es de **usuarios**, no de requests; sin `TARGET=plugin` k6 va a la ruta por pesos y ves el % del Upstream (por ejemplo 5 %).
+
+**Ver los resultados de k6: dos opciones nativas**
+
+| | Opción 1: web dashboard de k6 | Opción 2: dashboard oficial de k6 en Grafana |
+|---|---|---|
+| Qué es | UI que trae el binario de k6, sin instalar nada | Dashboard "k6 OpenTelemetry Prometheus" del repo grafana/k6, provisionado como código |
+| Dónde | http://localhost:5665 mientras corre + reporte HTML al terminar | Grafana → carpeta Kong PoC → "k6 · OpenTelemetry (dashboard oficial de k6)" |
+| Fuerte en | Reporte autocontenido para enviar a un cliente; cero infraestructura | Histórico, comparar corridas (`testid`), junto a las métricas de Kong y del canary |
+| Débil en | Solo vive durante la prueba (o el HTML); no cruza con Kong | Necesita el perfil observability |
+
+```powershell
+# Opción 1: web dashboard en vivo + reporte HTML en k6\reports\
+$env:K6_WEB_DASHBOARD="true"; $env:K6_WEB_DASHBOARD_EXPORT="/reports/load-plugin.html"
+docker compose --profile observability --profile loadtest run --rm --service-ports k6 run -e SCENARIO=load -e TARGET=plugin /scripts/canary.js
+start http://localhost:5665            # mientras corre
+start .\k6\reports\load-plugin.html    # al terminar
+Remove-Item Env:K6_WEB_DASHBOARD, Env:K6_WEB_DASHBOARD_EXPORT
+
+# Opción 2: dashboard oficial en Grafana (corre k6 normal y filtra por "Test ID", p. ej. load-plugin)
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e TARGET=plugin /scripts/canary.js
+start "http://localhost:3000/d/k6-otel-oficial"
+```
+
+`--service-ports` es necesario en la opción 1 porque `docker compose run` no publica puertos por defecto. El dashboard oficial viene de `grafana/k6` (`examples/docker-compose/opentelemetry`, licencia AGPL-3.0 del repo); se le corrigieron dos nombres de métricas (`k6_http_reqs`, `k6_dropped_iterations`) para que coincidan con lo que exporta k6 2.4.
+
+**Requests muy lentas o `dropped_iterations`**: k6 corta cada request a los 10 s (`-e REQUEST_TIMEOUT=10s`; el valor por defecto de k6 y de Kong hacia el upstream es 60 s). Una request colgada retiene a un usuario virtual y k6 se queda sin VUs para iniciar iteraciones (`dropped_iterations`). Para encontrar la causa, en Grafana → Explore → Tempo busca `{resource.service.name="kong-dp" && duration > 5s}`: el span `kong.balancer` dice a qué versión (puerto 8081/8082) fue y cuánto tardó el backend.
+
 
 Qué hace `k6/canary.js`:
 
@@ -299,6 +330,7 @@ analytics/dashboard.json       # definición del dashboard (como código)
 observability/                 # perfil observability: OTel Collector, Prometheus, Tempo, Loki
 observability/grafana/         # datasources y dashboard "Canary release" provisionados como código
 k6/canary.js                   # prueba de carga: usuarios virtuales, flujo de compra, thresholds por versión
+k6/reports/                    # reportes HTML del web dashboard de k6 (ignorados por Git)
 .github/workflows/canary-release.yml        # PR: validate + diff | main: sync
 .github/workflows/analytics-dashboard.yml   # PR: plan | main: apply del dashboard
 insomnia/  openapi/            # pruebas visuales y contrato de cart-service

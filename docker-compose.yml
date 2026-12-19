@@ -130,10 +130,11 @@ services:
     profiles: [loadtest]
     volumes:
       - ./k6:/scripts:ro
+      - ./k6/reports:/reports          # opción 1: reporte HTML del web dashboard al terminar la prueba
     environment:
       BASE_URL: ${K6_BASE_URL:-http://kong-dp:8000}
-      # Salida OpenTelemetry (reemplaza a experimental-prometheus-rw, deprecada en k6 2.x):
-      # k6 -> OTel Collector (OTLP gRPC :4317) -> Prometheus. K6_OUT= (vacío) para correr sin métricas.
+      # k6 -> OTel Collector (OTLP gRPC :4317) -> Prometheus -> Grafana (opción 2: dashboard oficial de k6).
+      # K6_OUT= (vacío) para correr sin enviar métricas.
       K6_OUT: ${K6_OUT:-opentelemetry}
       K6_OTEL_EXPORTER_PROTOCOL: grpc
       K6_OTEL_GRPC_EXPORTER_ENDPOINT: otel-collector:4317
@@ -141,10 +142,22 @@ services:
       K6_OTEL_METRIC_PREFIX: k6_
       K6_OTEL_SERVICE_NAME: k6
       K6_OTEL_EXPORT_INTERVAL: 5s
-      K6_WEB_DASHBOARD: ${K6_WEB_DASHBOARD:-false}     # true + "run --service-ports" -> http://localhost:5665
+      # Opción 1: web dashboard que trae k6, en vivo en http://localhost:5665 (requiere "run --service-ports").
+      # Al terminar deja el reporte en k6/reports/<nombre>.html (se abre sin servidor, se puede enviar).
+      K6_WEB_DASHBOARD: ${K6_WEB_DASHBOARD:-false}
+      K6_WEB_DASHBOARD_PORT: "5665"
+      K6_WEB_DASHBOARD_PERIOD: 5s
+      K6_WEB_DASHBOARD_EXPORT: ${K6_WEB_DASHBOARD_EXPORT:-}
       K6_NO_USAGE_REPORT: "true"
     ports:
       - "5665:5665"
+    depends_on:
+      # Evita los "connection refused" del arranque: k6 espera a que el data plane pase su healthcheck.
+      kong-dp:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+        required: false               # si no levantaste el perfil observability, k6 corre igual
 
 volumes:
   prometheus-data:
