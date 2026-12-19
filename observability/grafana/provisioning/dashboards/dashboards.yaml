@@ -1,0 +1,12 @@
+# Dashboards como código: Grafana carga los JSON de /var/lib/grafana/dashboards al arrancar.
+apiVersion: 1
+
+providers:
+  - name: kong-poc-canary
+    folder: Kong PoC
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true        # puedes ajustar en la UI; para conservar el cambio exporta el JSON y haz PR
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/grafana/dashboards
