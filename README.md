@@ -30,6 +30,9 @@ flowchart LR
 | **Plugin** | Comportamiento añadido sin tocar el backend. | `correlation-id` (trazabilidad) y `response-transformer` (marca qué ruta respondió). |
 | **rate-limiting** | Plugin que limita peticiones por ventana de tiempo y responde `429`. | Protege a los backends durante el canary. Aquí: 80 req/s por IP, contador `local` en el data plane. `traffic.ps1` muestra los 429 en su propia columna. |
 | **canary** (Enterprise) | Plugin oficial Canary Release: desvía un % del tráfico de un Service a otro host/puerto. | A diferencia de los pesos del upstream, reparte por **usuario** (`hash: consumer \| ip \| header`), así que cada usuario se queda en una versión (sticky). También permite canary solo para grupos (`allow`/`deny`) y rampa automática por tiempo (`start`/`duration`/`steps`). Aquí está en la ruta aparte `/plugin`. |
+| **Consumer** | La identidad de quien llama (app, persona o sistema). | Permite tratar distinto a cada cliente: credenciales, grupos, rate limits propios. Aquí `tester-ana` y `cliente-acme`. |
+| **key-auth** | Plugin que autentica por API key (header `apikey`) y resuelve el Consumer. | Sin identidad no hay canary por grupo: el gateway necesita saber *quién* llama. |
+| **ACL group** | Etiqueta de grupo colgada del Consumer (`acls`). | La evalúan el plugin `acl` (permitir/bloquear) y el `canary` con `hash: allow/deny` (quién va a v2). |
 | **decK** | CLI declarativa: compara un YAML con Kong y aplica las diferencias. | Permite GitOps: PR = diff, merge = sync. |
 | **select_tags** | Tag con el que decK marca y filtra lo que gestiona. | decK solo toca entidades `poc-canary`; no borra nada más del CP. |
 
@@ -164,6 +167,18 @@ Buenas prácticas que muestra esta variante:
 - **Forzar la versión (QA o soporte):** `-Header "X-Canary: always"` manda a v2 y `"X-Canary: never"` a v1, sin importar el porcentaje.
 - **El porcentaje se sube por PR**, no con una rampa por tiempo, porque el plugin no mira métricas de error.
 
+Dos variantes más del plugin, cada una en su ruta:
+
+- **Solo testers** (`/plugin-groups`): `key-auth` identifica al Consumer y el canary, con `hash: allow`, manda a v2 solo al grupo ACL `canary-testers`. `tester-ana` va a v2, `cliente-acme` a v1 y sin key responde 401. Las keys son de demo y solo sirven contra el data plane local. En un entorno real se referencian desde un vault.
+- **Rampa automática** (`/plugin-ramp`): `start` + `duration: 600` + `steps: 10` sube un 10 % de usuarios por minuto hasta el 100 %, de forma sticky y con fallback. Se reprograma con `.\scripts\start-ramp.ps1 -InMinutes 5` y un PR.
+
+Prueba todo con un solo script:
+
+```powershell
+.\scripts\test-canary-variants.ps1                  # groups + sticky, con [OK]/[FALLA]
+.\scripts\test-canary-variants.ps1 -Variant ramp    # el % en v2 cada 15 s durante la rampa
+```
+
 Observabilidad: el dashboard **"PoC canary – cart-service"** de Konnect Analytics también es código (`analytics/dashboard.json`). Un PR que lo cambie corre `plan` y el merge corre `apply` (workflow `analytics-dashboard`, script `scripts/sync-dashboard.sh`). Muestra requests, tasa de error, latencia p95, tráfico por ruta (pesos vs header vs plugin), códigos de respuesta con los 429 y la latencia de Kong frente a la del backend. Konnect no separa por target del upstream, así que el reparto v1/v2 se sigue viendo en `traffic.ps1`.
 
 ### 7. Insomnia
@@ -192,6 +207,8 @@ scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
 scripts/new-dp-cert.ps1        # llave + certificado del DP (openssl en Docker)
 scripts/bootstrap-konnect.sh   # alternativa bash a konnect-iac-poc
 scripts/sync-dashboard.sh      # plan/apply del dashboard de Konnect Analytics
+scripts/test-canary-variants.ps1  # prueba las variantes del plugin canary ([OK]/[FALLA])
+scripts/start-ramp.ps1|.sh     # reprograma la rampa automática (start = ahora + N min)
 analytics/dashboard.json       # definición del dashboard (como código)
 .github/workflows/canary-release.yml        # PR: validate + diff | main: sync
 .github/workflows/analytics-dashboard.yml   # PR: plan | main: apply del dashboard

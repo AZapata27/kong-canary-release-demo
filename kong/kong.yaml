@@ -161,3 +161,82 @@ services:
           add:
             headers:
               - "X-Demo-Route:canary-plugin"
+
+  # Variante 4: canary SOLO para un grupo de testers (hash: allow + groups).
+  # Concepto: el porcentaje no aplica; entran a v2 únicamente los Consumers del grupo ACL
+  # "canary-testers". Los demás siguen en v1. Para saber QUIÉN llama hace falta autenticación:
+  # key-auth identifica al Consumer por su API key y el canary lee sus grupos ACL.
+  # Prueba: .\scripts\test-canary-variants.ps1 -Variant groups
+  - name: cart-api-canary-groups
+    host: cart-v1-upstream
+    port: 8080
+    protocol: http
+    routes:
+      - name: cart-route-canary-groups
+        paths: [/plugin-groups]
+        strip_path: true
+        protocols: [http, https]
+        methods: [GET, POST, PUT, DELETE]
+    plugins:
+      - name: key-auth          # sin API key válida => 401. Identifica al Consumer.
+        config:
+          key_names: [apikey]   # header (o query param) donde viaja la key
+          hide_credentials: true   # no reenvía la key al backend
+      - name: canary
+        config:
+          hash: allow           # allow: solo los grupos listados van a v2 | deny: todos menos ellos
+          groups: [canary-testers]
+          upstream_host: cart-v2-upstream
+          upstream_fallback: true
+      - name: response-transformer
+        config:
+          add:
+            headers:
+              - "X-Demo-Route:canary-groups"
+
+  # Variante 5: rampa automática por tiempo (start + duration + steps).
+  # Concepto: desde "start" (epoch en segundos) el % de usuarios en v2 sube solo, en "steps"
+  # escalones, hasta llegar a 100 % al cumplirse "duration". Sin percentage (si se pone, gana él).
+  # OJO: el plugin no mira errores; si v2 falla, la rampa sigue. Aquí la protege upstream_fallback.
+  # Para (re)iniciarla: .\scripts\start-ramp.ps1 -InMinutes 5, y luego PR + merge.
+  # Prueba: .\scripts\test-canary-variants.ps1 -Variant ramp
+  - name: cart-api-canary-ramp
+    host: cart-v1-upstream
+    port: 8080
+    protocol: http
+    routes:
+      - name: cart-route-canary-ramp
+        paths: [/plugin-ramp]
+        strip_path: true
+        protocols: [http, https]
+        methods: [GET, POST, PUT, DELETE]
+    plugins:
+      - name: canary
+        config:
+          start: 1797660103   # canary:ramp-start  (lo reescribe scripts/start-ramp.*)
+          duration: 600         # 10 min de 0 % a 100 %
+          steps: 10             # +10 % por minuto
+          hash: header          # sticky: el mismo usuario no salta de versión durante la rampa
+          hash_header: X-User-Id
+          upstream_host: cart-v2-upstream
+          upstream_fallback: true
+      - name: response-transformer
+        config:
+          add:
+            headers:
+              - "X-Demo-Route:canary-ramp"
+
+# Consumer = la identidad de quien llama (app, persona o sistema). Se le cuelgan credenciales
+# (key-auth), grupos ACL y plugins propios (p. ej. un rate limit distinto por cliente).
+# KEYS DE DEMO: solo sirven contra el data plane local. En un entorno real NO van en Git:
+# se referencian desde un vault ({vault://...}) o variables de decK.
+consumers:
+  - username: tester-ana
+    keyauth_credentials:
+      - key: demo-key-tester-ana
+    acls:
+      - group: canary-testers   # grupo ACL: lo que el canary (allow/deny) y el plugin acl evalúan
+  - username: cliente-acme
+    keyauth_credentials:
+      - key: demo-key-cliente-acme
+
