@@ -1,0 +1,65 @@
+# GitOps de la PoC canary: Git es la fuente de verdad y decK la aplica en Konnect.
+#   Pull request  -> valida el archivo y muestra el diff contra el control plane (no cambia nada)
+#   Push a main   -> deck gateway sync (aplica los nuevos pesos del canary)
+# Secret requerido: KONNECT_TOKEN (Settings > Secrets and variables > Actions).
+# Variables opcionales: KONNECT_CP_NAME (default poc-canary), KONNECT_REGION (default us).
+name: canary-release
+
+on:
+  pull_request:
+    paths: ["kong/**", ".github/workflows/canary-release.yml"]
+  push:
+    branches: [main]
+    paths: ["kong/**", ".github/workflows/canary-release.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canary-release-konnect   # nunca dos syncs simultáneos contra el mismo control plane
+  cancel-in-progress: false
+
+env:
+  DECK_VERSION: "1.71.0"
+  KONG_STATE: kong/kong.yaml
+  # decK lee cualquier flag desde variables DECK_*: así el token no aparece en la línea de comandos.
+  DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
+  DECK_KONNECT_CONTROL_PLANE_NAME: ${{ vars.KONNECT_CP_NAME || 'poc-canary' }}
+  DECK_KONNECT_ADDR: https://${{ vars.KONNECT_REGION || 'us' }}.api.konghq.com
+
+jobs:
+  validate-and-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: kong/setup-deck@v1
+        with:
+          deck-version: ${{ env.DECK_VERSION }}
+      - name: Validar sintaxis y esquema (offline)
+        run: deck file validate "$KONG_STATE"
+      - name: Diff contra Konnect (qué cambiaría)
+        run: deck gateway diff "$KONG_STATE" | tee diff.txt
+      - name: Resumen en el job
+        run: |
+          {
+            echo "### Pesos del canary en este commit"
+            grep -A1 'target: orders-v' "$KONG_STATE" | sed 's/^ *//'
+            echo
+            echo '```'
+            cat diff.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sync:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: validate-and-diff
+    runs-on: ubuntu-latest
+    environment: konnect-demo   # opcional: agrega aprobación manual en Settings > Environments
+    steps:
+      - uses: actions/checkout@v4
+      - uses: kong/setup-deck@v1
+        with:
+          deck-version: ${{ env.DECK_VERSION }}
+      - name: Aplicar en Konnect
+        run: deck gateway sync "$KONG_STATE"

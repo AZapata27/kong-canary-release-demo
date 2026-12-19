@@ -1,0 +1,47 @@
+# Data plane híbrido de Kong + dos versiones del backend, todo en Docker local.
+# El data plane NO guarda configuración propia: la recibe del control plane de Konnect.
+name: kong-canary-poc
+
+services:
+  kong-dp:
+    image: kong/kong-gateway:${KONG_VERSION:-3.15}
+    container_name: kong-dp
+    restart: unless-stopped
+    environment:
+      KONG_ROLE: data_plane
+      KONG_DATABASE: "off"
+      KONG_VITALS: "off"
+      KONG_KONNECT_MODE: "on"
+      KONG_CLUSTER_MTLS: pki
+      KONG_CLUSTER_CONTROL_PLANE: ${KONNECT_CP_ENDPOINT}:443
+      KONG_CLUSTER_SERVER_NAME: ${KONNECT_CP_ENDPOINT}
+      KONG_CLUSTER_TELEMETRY_ENDPOINT: ${KONNECT_TP_ENDPOINT}:443
+      KONG_CLUSTER_TELEMETRY_SERVER_NAME: ${KONNECT_TP_ENDPOINT}
+      KONG_CLUSTER_CERT: /certs/tls.crt
+      KONG_CLUSTER_CERT_KEY: /certs/tls.key
+      KONG_LUA_SSL_TRUSTED_CERTIFICATE: system
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+      KONG_STATUS_LISTEN: 0.0.0.0:8100
+    volumes:
+      - ./certs:/certs:ro
+    ports:
+      - "8000:8000"   # proxy: aquí llega el tráfico de los clientes
+      - "8100:8100"   # status API: salud del data plane
+    depends_on:
+      - orders-v1
+      - orders-v2
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  orders-v1:
+    image: hashicorp/http-echo:1.0
+    container_name: orders-v1
+    command: ['-listen=:5678', '-text={"service":"orders","version":"v1","color":"blue"}']
+
+  orders-v2:
+    image: hashicorp/http-echo:1.0
+    container_name: orders-v2
+    command: ['-listen=:5678', '-text={"service":"orders","version":"v2","color":"green"}']

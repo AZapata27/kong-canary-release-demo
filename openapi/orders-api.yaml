@@ -1,0 +1,47 @@
+openapi: 3.0.3
+info:
+  title: Orders API (PoC canary release)
+  version: "1.0.0"
+  description: |
+    API de ejemplo expuesta por Kong Gateway. Detrás hay dos versiones del backend (v1 y v2);
+    Kong reparte el tráfico según los pesos del Upstream `orders-upstream`.
+    Envía `X-Canary: always` para forzar v2 (variante A/B por header).
+servers:
+  - url: http://localhost:8000
+    description: Data plane local (Docker) conectado a Konnect
+paths:
+  /orders:
+    get:
+      summary: Devuelve qué versión del backend respondió
+      operationId: getOrders
+      parameters:
+        - in: header
+          name: X-Canary
+          required: false
+          schema:
+            type: string
+            enum: [always]
+          description: Fuerza el enrutamiento a v2.
+      responses:
+        "200":
+          description: Respuesta del backend
+          headers:
+            X-Request-ID:
+              description: Generado por el plugin correlation-id
+              schema: {type: string}
+            X-Demo-Route:
+              description: "weighted (por peso) o header-canary (forzado por header)"
+              schema: {type: string}
+          content:
+            text/plain:
+              schema:
+                $ref: "#/components/schemas/OrdersVersion"
+              example: '{"service":"orders","version":"v2","color":"green"}'
+components:
+  schemas:
+    OrdersVersion:
+      type: object
+      properties:
+        service: {type: string, example: orders}
+        version: {type: string, enum: [v1, v2]}
+        color: {type: string, enum: [blue, green]}

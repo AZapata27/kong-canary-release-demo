@@ -1,0 +1,82 @@
+type: collection.insomnia.rest/5.0
+name: Kong PoC - Canary release
+meta:
+  id: wrk_kongpoccanary0001
+  created: 1766112000000
+  modified: 1766112000000
+  description: Requests para la demo de canary release con Kong Konnect + decK.
+collection:
+  - name: Canary release
+    meta:
+      id: fld_kongpoccanary0001
+      created: 1766112000000
+      modified: 1766112000000
+      sortKey: -1766112000000
+    children:
+      - name: 1. Tráfico normal (reparto por peso)
+        url: "{{ _.proxy_url }}/orders"
+        method: GET
+        meta:
+          id: req_kongpoccanary0001
+          created: 1766112000000
+          modified: 1766112000000
+          isPrivate: false
+          sortKey: -1766112000003
+          description: Envíalo varias veces; la proporción v1/v2 sigue los pesos de kong.yaml.
+        settings:
+          renderRequestBody: true
+          encodeUrl: true
+          followRedirects: global
+          cookies:
+            send: true
+            store: true
+          rebuildPath: true
+      - name: 2. A/B por header (siempre v2)
+        url: "{{ _.proxy_url }}/orders"
+        method: GET
+        headers:
+          - name: X-Canary
+            value: always
+        meta:
+          id: req_kongpoccanary0002
+          created: 1766112000000
+          modified: 1766112000000
+          isPrivate: false
+          sortKey: -1766112000002
+          description: Kong elige la Route con condición de header y va directo a orders-v2.
+        settings:
+          renderRequestBody: true
+          encodeUrl: true
+          followRedirects: global
+          cookies:
+            send: true
+            store: true
+          rebuildPath: true
+      - name: 3. Salud del data plane
+        url: "{{ _.status_url }}/status"
+        method: GET
+        meta:
+          id: req_kongpoccanary0003
+          created: 1766112000000
+          modified: 1766112000000
+          isPrivate: false
+          sortKey: -1766112000001
+          description: Status API del data plane (puerto 8100).
+        settings:
+          renderRequestBody: true
+          encodeUrl: true
+          followRedirects: global
+          cookies:
+            send: true
+            store: true
+          rebuildPath: true
+environments:
+  name: Base Environment
+  meta:
+    id: env_kongpoccanary0001
+    created: 1766112000000
+    modified: 1766112000000
+    isPrivate: false
+  data:
+    proxy_url: http://localhost:8000
+    status_url: http://localhost:8100

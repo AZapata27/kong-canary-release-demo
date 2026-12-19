@@ -1,0 +1,82 @@
+# Configuración declarativa de Kong para la PoC de canary release.
+# La aplica decK (`deck gateway sync`) contra el control plane de Konnect.
+# NO edites los pesos a mano en medio de una demo: usa scripts/set-canary.sh.
+_format_version: "3.0"
+_info:
+  select_tags:
+    - poc-canary            # decK solo gestiona entidades con este tag: no toca lo demás del CP
+  defaults: {}
+
+upstreams:
+  # Upstream = balanceador virtual de Kong. Agrupa varios Targets y reparte el tráfico por peso.
+  - name: orders-upstream
+    algorithm: round-robin   # con round-robin ponderado los pesos se respetan de forma proporcional
+    healthchecks:
+      active:
+        type: http
+        http_path: /
+        healthy:
+          interval: 5
+          successes: 1
+        unhealthy:
+          interval: 5
+          http_failures: 2
+          tcp_failures: 2
+          timeouts: 2
+    targets:
+      # Target = instancia real (host:puerto). El peso define el % de tráfico.
+      # CANARY-WEIGHTS (las dos líneas weight las reescribe scripts/set-canary.sh)
+      - target: orders-v1:5678
+        weight: 95
+      - target: orders-v2:5678
+        weight: 5
+
+services:
+  # Service = la API "lógica". Apunta al Upstream, no a un host fijo: así el canary es transparente.
+  - name: orders-api
+    host: orders-upstream
+    port: 5678
+    protocol: http
+    routes:
+      # Route = regla de entrada (path, método, header...). Esta recibe el tráfico normal.
+      - name: orders-route
+        paths:
+          - /orders
+        strip_path: true
+        protocols: [http, https]   # explícito: en una prueba con 3.15 DB-less, sin esto respondió 426 (pide HTTPS)
+        methods: [GET]
+    plugins:
+      # Plugin = comportamiento añadido sin tocar el backend.
+      - name: correlation-id          # cada request lleva un X-Request-ID trazable
+        config:
+          header_name: X-Request-ID
+          generator: uuid#counter
+          echo_downstream: true
+      - name: response-transformer    # deja visible qué ruta sirvió la respuesta
+        config:
+          add:
+            headers:
+              - "X-Demo-Route:weighted"
+
+  # Variante A/B: quien envíe el header X-Canary: always va directo a v2 (testers internos, QA).
+  - name: orders-api-v2-direct
+    host: orders-v2
+    port: 5678
+    protocol: http
+    routes:
+      - name: orders-route-canary-header
+        paths:
+          - /orders
+        strip_path: true
+        protocols: [http, https]   # explícito: en una prueba con 3.15 DB-less, sin esto respondió 426 (pide HTTPS)
+        methods: [GET]
+        headers:
+          X-Canary:
+            - always
+        # Una Route con condición de header gana sobre la que solo tiene path.
+    plugins:
+      - name: response-transformer
+        config:
+          add:
+            headers:
+              - "X-Demo-Route:header-canary"
