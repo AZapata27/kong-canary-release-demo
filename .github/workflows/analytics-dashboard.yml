@@ -1,0 +1,38 @@
+# Dashboard de Konnect Analytics como código (analytics/dashboard.json).
+#   Pull request -> plan: verifica token y API y dice si crearía o actualizaría (no cambia nada)
+#   Push a main  -> apply: crea o actualiza el dashboard (idempotente, por nombre)
+# Usa el mismo secret KONNECT_TOKEN que canary-release.
+name: analytics-dashboard
+
+on:
+  pull_request:
+    paths: ["analytics/**", "scripts/sync-dashboard.sh", ".github/workflows/analytics-dashboard.yml"]
+  push:
+    branches: [main]
+    paths: ["analytics/**", "scripts/sync-dashboard.sh", ".github/workflows/analytics-dashboard.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: analytics-dashboard-konnect
+  cancel-in-progress: false
+
+env:
+  KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
+  KONNECT_CP_NAME: ${{ vars.KONNECT_CP_NAME || 'poc-canary' }}
+  KONNECT_REGION: ${{ vars.KONNECT_REGION || 'us' }}
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: JSON válido
+        run: jq empty analytics/dashboard.json
+      - name: Plan
+        run: ./scripts/sync-dashboard.sh plan | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Apply
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: ./scripts/sync-dashboard.sh apply | tee -a "$GITHUB_STEP_SUMMARY"

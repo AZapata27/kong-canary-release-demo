@@ -158,7 +158,7 @@ Variante con el plugin oficial **Canary Release** (ruta aparte `/plugin`, no afe
 
 La línea agrega `usuarios en v2 N/20` (~4) y `mixtos`, que cuenta los usuarios que vieron v1 y v2 en la misma ronda: con afinidad debe ser 0. Con los pesos del upstream un usuario salta entre versiones; con el plugin no. Requiere que el plan de Konnect incluya plugins Enterprise.
 
-Observabilidad: Konnect > Analytics, filtrando por el control plane `poc-canary` y el service `cart-api`.
+Observabilidad: el dashboard **"PoC canary – cart-service"** de Konnect Analytics también es código (`analytics/dashboard.json`). Un PR que lo cambie corre `plan` y el merge corre `apply` (workflow `analytics-dashboard`, script `scripts/sync-dashboard.sh`). Muestra requests, tasa de error, latencia p95, tráfico por ruta (pesos vs header vs plugin), códigos de respuesta con los 429 y la latencia de Kong frente a la del backend. Konnect no separa por target del upstream, así que el reparto v1/v2 se sigue viendo en `traffic.ps1`.
 
 ### 7. Insomnia
 
@@ -185,7 +185,10 @@ scripts/set-canary.ps1|.sh     # cambia pesos (y opcionalmente push)
 scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
 scripts/new-dp-cert.ps1        # llave + certificado del DP (openssl en Docker)
 scripts/bootstrap-konnect.sh   # alternativa bash a konnect-iac-poc
-.github/workflows/canary-release.yml   # PR: validate + diff | main: sync
+scripts/sync-dashboard.sh      # plan/apply del dashboard de Konnect Analytics
+analytics/dashboard.json       # definición del dashboard (como código)
+.github/workflows/canary-release.yml        # PR: validate + diff | main: sync
+.github/workflows/analytics-dashboard.yml   # PR: plan | main: apply del dashboard
 insomnia/  openapi/            # pruebas visuales y contrato de cart-service
 ```
 
