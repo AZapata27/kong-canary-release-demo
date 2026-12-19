@@ -43,6 +43,30 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    depends_on:
+      toxiproxy:
+        condition: service_healthy
+
+  # Toxiproxy (Shopify): proxy TCP entre Kong y cart v2 para inyectar fallos en vivo (scripts/chaos.ps1).
+  # Siempre encendido y transparente: sin "toxics" reenvía tal cual a host.docker.internal:8082.
+  # Kong apunta a toxiproxy:18082 como Target de v2 (kong/kong.yaml).
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:${TOXIPROXY_VERSION:-2.13.0}
+    container_name: toxiproxy
+    restart: unless-stopped
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./chaos/toxiproxy.json:/config/toxiproxy.json:ro
+    ports:
+      # API de control (sin autenticación): solo en localhost de tu equipo, nunca expuesta a la red.
+      - "127.0.0.1:8474:8474"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
   # ---------------------------------------------------------------------------------------------
   # Perfil "observability": solo arranca con  docker compose --profile observability up -d

@@ -97,7 +97,26 @@
     ]
   },
   "annotations": {
-    "list": []
+    "list": [
+      {
+        "name": "Caos (Toxiproxy)",
+        "enable": true,
+        "iconColor": "red",
+        "hide": false,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "target": {
+          "type": "tags",
+          "tags": [
+            "chaos"
+          ],
+          "matchAny": true,
+          "limit": 100
+        }
+      }
+    ]
   },
   "links": [],
   "panels": [
@@ -113,7 +132,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Canary release con Kong** · v1 = Spring Boot (puerto 8081) · v2 = Quarkus (puerto 8082) · misma base Postgres. El reparto se cuenta por la versión que **realmente respondió** (headers `X-Service-Runtime`/`X-Service-Version` en el access log OTLP de Kong), no por el peso configurado. Mueve el canary con `.\\scripts\\set-canary.ps1 50 -Push` (o un PR) y mira cómo cambian las curvas en ~10-20 s."
+        "content": "**Canary release con Kong** · v1 = Spring Boot (puerto 8081) · v2 = Quarkus (puerto 8082, vía Toxiproxy :18082) · misma base Postgres. El reparto se cuenta por la versión que **realmente respondió** (headers `X-Service-Runtime`/`X-Service-Version` en el access log OTLP de Kong), no por el peso configurado. Mueve el canary con `.\\scripts\\set-canary.ps1 50 -Push` (o un PR) y mira cómo cambian las curvas en ~10-20 s. Las franjas rojas marcan la demo de caos (`.\\scripts\\chaos.ps1`)."
       }
     },
     {
@@ -1580,7 +1599,7 @@
     {
       "type": "table",
       "title": "Trazas recientes: span del balanceador (Target elegido)",
-      "description": "TraceQL en Tempo. net.peer.port 8081 = v1, 8082 = v2. Click en el traceID para ver la traza completa.",
+      "description": "TraceQL en Tempo. net.peer.port 8081 = v1, 18082 = v2 (pasa por Toxiproxy). Click en el traceID para ver la traza completa.",
       "id": 22,
       "gridPos": {
         "h": 10,

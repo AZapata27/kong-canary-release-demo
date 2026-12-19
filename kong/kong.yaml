@@ -5,7 +5,7 @@
 # Backend real: cart-service. v1 = Spring Boot, v2 = Quarkus, mismo contrato HTTP y
 # la MISMA base Postgres (repo AZapata27/cart-service). Corren en tu equipo con el
 # docker compose de cart-service (puertos 8081 y 8082) y el data plane los alcanza
-# por host.docker.internal.
+# por host.docker.internal. v2 pasa por el contenedor toxiproxy (:18082) para la demo de caos.
 _format_version: "3.0"
 _info:
   select_tags:
@@ -16,46 +16,54 @@ upstreams:
   # Upstream = balanceador virtual de Kong. Agrupa varios Targets y reparte el tráfico por peso.
   - name: cart-upstream
     algorithm: round-robin   # round-robin ponderado: los pesos se respetan de forma proporcional
-    healthchecks:
+    # Health checks calibrados para la demo de caos (chaos/README y scripts/chaos.ps1):
+    #  - ACTIVO: Kong llama a /health/readiness de cada Target cada pocos segundos. Detecta la caída
+    #    aunque no llegue tráfico y es lo único que devuelve un Target al reparto cuando se recupera.
+    #  - PASIVO (circuit breaker): Kong mira las respuestas del tráfico real. Si un Target acumula
+    #    fallos seguidos lo saca del reparto al instante, sin esperar al chequeo activo.
+    # Umbrales: 2 fallos de conexión o 3 timeouts para sacar un Target; timeout de 2 s para no marcar
+    # como caído a un backend que solo está lento por la carga (falsos positivos con k6).
+    healthchecks: &hc
       active:
         type: http
         http_path: /health/readiness   # readiness de Spring Actuator y de SmallRye Health
+        timeout: 2                     # segundos; más que esto cuenta como timeout
         healthy:
-          interval: 5
-          successes: 1
+          interval: 3                  # chequeo a Targets sanos cada 3 s
+          successes: 2                 # 2 OK seguidos para volver al reparto (evita aleteo)
         unhealthy:
-          interval: 5
-          http_failures: 2
+          interval: 2                  # a un Target caído se le pregunta cada 2 s: vuelve rápido
+          http_failures: 2             # 2 respuestas 5xx/4xx de readiness (p. ej. 503 = no listo)
+          tcp_failures: 2              # 2 conexiones rechazadas/cortadas
+          timeouts: 3                  # 3 timeouts (más tolerante: la lentitud bajo carga es normal)
+      passive:
+        type: http
+        healthy:
+          successes: 5
+        unhealthy:
+          http_failures: 5             # 5 respuestas 500/503 seguidas del tráfico real
+          http_statuses: [500, 503]
           tcp_failures: 2
-          timeouts: 2
+          timeouts: 3
     targets:
       # Target = instancia real (host:puerto). El peso define el % de tráfico.
       # Los comentarios canary:v1 / canary:v2 los usan scripts/set-canary.* para reescribir los pesos.
+      # v2 pasa por Toxiproxy (contenedor del compose) para poder inyectarle fallos en vivo:
+      # sin caos activo, Toxiproxy reenvía tal cual a host.docker.internal:8082 (latencia < 1 ms).
       - target: host.docker.internal:8081 # canary:v1 (Spring Boot)
         weight: 95
-      - target: host.docker.internal:8082 # canary:v2 (Quarkus)
+      - target: toxiproxy:18082 # canary:v2 (Quarkus, vía Toxiproxy)
         weight: 5
 
   # Un Upstream por versión para la variante del plugin canary: cada una con su health check.
   - name: cart-v1-upstream
-    healthchecks: &hc
-      active:
-        type: http
-        http_path: /health/readiness
-        healthy:
-          interval: 5
-          successes: 1
-        unhealthy:
-          interval: 5
-          http_failures: 2
-          tcp_failures: 2
-          timeouts: 2
+    healthchecks: *hc
     targets:
       - target: host.docker.internal:8081   # v1 (Spring Boot)
   - name: cart-v2-upstream
-    healthchecks: *hc
+    healthchecks: *hc   # si v2 se queda sin Targets sanos, el plugin canary hace fallback a v1
     targets:
-      - target: host.docker.internal:8082   # v2 (Quarkus)
+      - target: toxiproxy:18082             # v2 (Quarkus) vía Toxiproxy
 
 services:
   # Service = la API "lógica". Apunta al Upstream, no a un host fijo: así el canary es transparente.
@@ -96,8 +104,8 @@ services:
 
   # Variante A/B: quien envíe el header X-Canary: always va directo a v2 (testers internos, QA).
   - name: cart-api-v2-direct
-    host: host.docker.internal
-    port: 8082
+    host: toxiproxy          # v2 vía Toxiproxy: el caos también afecta a esta variante
+    port: 18082
     protocol: http
     routes:
       - name: cart-route-canary-header

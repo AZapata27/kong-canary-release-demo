@@ -30,6 +30,7 @@ flowchart LR
 | **Plugin** | Comportamiento añadido sin tocar el backend. | `correlation-id` (trazabilidad) y `response-transformer` (marca qué ruta respondió). |
 | **rate-limiting** | Plugin que limita peticiones por ventana de tiempo y responde `429`. | Protege a los backends durante el canary. Aquí: 80 req/s por IP, contador `local` en el data plane. `traffic.ps1` muestra los 429 en su propia columna. |
 | **canary** (Enterprise) | Plugin oficial Canary Release: desvía un % del tráfico de un Service a otro host/puerto. | A diferencia de los pesos del upstream, reparte por **usuario** (`hash: consumer \| ip \| header`), así que cada usuario se queda en una versión (sticky). También permite canary solo para grupos (`allow`/`deny`) y rampa automática por tiempo (`start`/`duration`/`steps`). Aquí está en la ruta aparte `/plugin`. |
+| **Health checks activos y pasivos** | Activo: Kong sondea `/health/readiness`. Pasivo (circuit breaker): Kong cuenta fallos del tráfico real. | Sacan del reparto a la versión que falla; el plugin canary hace fallback a v1. Se ve en vivo con la demo de caos (sección 9). |
 | **decK** | CLI declarativa: compara un YAML con Kong y aplica las diferencias. | Permite GitOps: PR = diff, merge = sync. |
 | **select_tags** | Tag con el que decK marca y filtra lo que gestiona. | decK solo toca entidades `poc-canary`; no borra nada más del CP. |
 
@@ -361,15 +362,63 @@ Qué hace `k6/canary.js`:
 - **Nunca contra producción ni contra un cliente sin acuerdo escrito** (ventana, volumen, contactos y criterio de parada). Una prueba de carga no avisada es indistinguible de un ataque DoS.
 - **Corre el generador cerca pero fuera del sistema bajo prueba**: aquí comparten tu equipo, así que los números sirven para comparar v1 vs v2, no como capacidad absoluta.
 
-### 9. Insomnia
+### 9. Demo de caos: v2 falla y Kong la saca del reparto
+
+Toxiproxy (Shopify) es un proxy TCP que está **siempre** entre Kong y cart v2 (`kong-dp → toxiproxy:18082 → host.docker.internal:8082`). Sin caos es transparente (< 1 ms). `scripts/chaos.ps1` le inyecta fallos en vivo por su API (`localhost:8474`, solo accesible desde tu equipo) y marca el inicio y el fin en Grafana (franjas rojas "Caos").
+
+**Conceptos**
+
+| Concepto | Qué hace en Kong | Aquí |
+|---|---|---|
+| **Health check activo** | Kong llama a `/health/readiness` de cada Target cada pocos segundos, haya tráfico o no. | Sano: cada 3 s. Caído: cada 2 s. Fuera con 2 fallos de conexión, 2 respuestas de error o 3 timeouts (> 2 s). Vuelve con 2 chequeos OK seguidos. Es lo único que **devuelve** un Target al reparto. |
+| **Health check pasivo (circuit breaker)** | Kong mira las respuestas del tráfico real: si un Target acumula fallos lo saca al instante, sin esperar al chequeo activo. Es el "interruptor" que abre el circuito para dejar de golpear un backend roto. | Fuera con 2 conexiones fallidas, 3 timeouts o 5 respuestas 500/503 seguidas. |
+| **Fallback del plugin canary** | `upstream_fallback: true`: si el Upstream de v2 no tiene Targets sanos, los usuarios del canary van a v1. | Los usuarios de v2 pasan a v1 mientras dure el caos y vuelven solos cuando v2 sana. |
+| **Reparto por pesos** | El balanceador simplemente deja de elegir el Target caído; con `retries` Kong reintenta en el otro Target. | En la ruta por pesos el cliente casi no ve errores: Kong reintenta en v1. |
+
+Lento no es caído: 300 ms de más no llegan al timeout de 2 s, así que **no** hay redirección (modo `latency`). Para que Kong saque a v2 tiene que rechazar conexiones (`down`) o pasar del timeout (`slow`).
+
+**Pasos de la demo** (tres ventanas de PowerShell)
+
+```powershell
+# 0. Una vez, tras el merge: Kong apunta a Toxiproxy (lo aplica el workflow de decK) y el compose lo levanta
+git pull
+docker compose --profile observability up -d
+start "http://localhost:3000/d/kong-canary-release"
+
+# 1. Ventana A: carga con usuarios sticky del plugin (CHAOS=true relaja los thresholds: se esperan cambios de versión)
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e TARGET=plugin -e CHAOS=true -e DURATION=10m /scripts/canary.js
+
+# 2. Ventana B, con la carga estable (~2 min): romper v2
+.\scripts\chaos.ps1 down              # o: .\scripts\chaos.ps1 slow   |   .\scripts\chaos.ps1 latency
+.\scripts\chaos.ps1 status            # Toxiproxy + salud de Targets según Kong
+
+# 3. Ver en Grafana: "Salud de cada Target" cae, "Usuarios por versión" pasa todo a v1, franja roja "Caos ON"
+#    Ventana C (opcional): docker logs -f kong-dp 2>&1 | Select-String "healthcheck"
+
+# 4. Recuperar v2 (o usa -Seconds 60 en el paso 2 para que vuelva sola)
+.\scripts\chaos.ps1 off
+```
+
+Qué esperar. Los tiempos y la ruta por pesos los medí con Kong 3.15 DB-less y backends simulados; la fila del plugin es lo esperado según su configuración, porque el plugin canary es Enterprise y no estaba en esa prueba:
+
+| Modo | Qué rompe | Kong saca a v2 | El usuario ve |
+|---|---|---|---|
+| `down` | Conexiones rechazadas | Al instante con tráfico (pasivo: 2 fallos); ~6 s solo con el activo | Ruta por pesos: 0 errores (reintento en v1). Plugin: unos pocos 502 de usuarios de v2 hasta que abre el circuito; luego fallback a v1 |
+| `slow` | +3000 ms (`-LatencyMs`) | ~10 s (3 timeouts del activo) | Requests lentas a v2 hasta que sale del reparto |
+| `latency` | +300 ms | Nunca: no llega al timeout | Panel de latencia de v2 sube; el reparto no cambia |
+| `off` | — | Vuelve en ~3-6 s (2 chequeos OK) | Los usuarios sticky de v2 regresan a v2 |
+
+En k6 con `TARGET=plugin`, cada usuario de v2 suma 2 en `affinity_breaks` (v2 → v1 → v2): es el fallback funcionando.
+
+### 10. Insomnia
 
 - **Import rápido:** Insomnia > Import > `insomnia/canary-collection.yaml` (colección y entorno) u `openapi/cart-api.yaml` (contrato de cart-service, copia de su `api/openapi.yaml`).
 - **Git Sync:** desde Insomnia 12.6 cada proyecto Git Sync es un repositorio Git completo. Si quieres usarlo, conviene un repo propio para el proyecto de Insomnia, no este.
 
-### 10. Limpieza
+### 11. Limpieza
 
 ```powershell
-docker compose --profile observability down          # data plane + observabilidad (-v borra métricas, logs y trazas)
+docker compose --profile observability down          # data plane + Toxiproxy + observabilidad (-v borra métricas, logs y trazas)
 cd $HOME\dev\cart-service; docker compose down      # backends (agrega -v para borrar la base)
 ```
 
@@ -384,6 +433,8 @@ kong/kong.yaml                 # estado deseado de Kong (fuente de verdad)
 docker-compose.yml             # capa 2: data plane híbrido (los backends van en el repo cart-service)
 scripts/set-canary.ps1|.sh     # cambia pesos (y opcionalmente push)
 scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
+scripts/chaos.ps1              # demo de caos: rompe/recupera v2 vía Toxiproxy y anota en Grafana
+chaos/toxiproxy.json           # proxy de Toxiproxy entre Kong y cart v2
 scripts/new-dp-cert.ps1        # llave + certificado del DP (openssl en Docker)
 scripts/bootstrap-konnect.sh   # alternativa bash a konnect-iac-poc
 scripts/sync-dashboard.sh      # plan/apply del dashboard de Konnect Analytics

@@ -26,6 +26,7 @@ const TARGET = __ENV.TARGET || 'weighted';
 if (!TARGETS[TARGET]) throw new Error(`TARGET desconocido: ${TARGET}. Usa: ${Object.keys(TARGETS).join(', ')}`);
 const PREFIX = __ENV.PATH_PREFIX !== undefined ? __ENV.PATH_PREFIX : TARGETS[TARGET].prefix;
 const SCENARIO = __ENV.SCENARIO || 'smoke';
+const CHAOS = __ENV.CHAOS === 'true';                        // demo de caos: thresholds relajados
 const DURATION = __ENV.DURATION || '';                       // sobreescribe la meseta de load/soak
 const CHECKOUT_RATIO = Number(__ENV.CHECKOUT_RATIO || '0');  // 0..1: checkout gasta stock real
 const THINK_MIN = Number(__ENV.THINK_MIN || '0.5');
@@ -99,9 +100,14 @@ if (!SCENARIOS[SCENARIO]) throw new Error(`SCENARIO desconocido: ${SCENARIO}. Us
 
 export const options = {
   scenarios: { [SCENARIO]: SCENARIOS[SCENARIO] },
-  tags: { testid: `${SCENARIO}-${TARGET}` },  // separa corridas en Grafana (variable "testid")
+  tags: { testid: `${SCENARIO}-${TARGET}${CHAOS ? '-chaos' : ''}` },  // separa corridas en Grafana (variable "testid")
   // Thresholds = criterios de aceptación. Si uno falla, k6 termina con código != 0 (sirve en CI).
-  thresholds: {
+  thresholds: CHAOS ? {
+    // Demo de caos (-e CHAOS=true): se ESPERAN errores y cambios de versión mientras v2 está caída.
+    // Solo se exige que el gateway contenga el daño: pocas fallas y ninguna en v1.
+    http_req_failed: ['rate<0.05'],
+    'canary_errors{runtime:spring-boot}': ['rate<0.01'],
+  } : {
     http_req_failed: ['rate<0.01'],                     // < 1 % de fallas técnicas
     http_req_duration: ['p(95)<500'],                   // p95 total < 500 ms
     checks: ['rate>0.99'],
