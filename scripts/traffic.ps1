@@ -25,15 +25,19 @@ if ($Header) {
 function Get-Bar([int]$count) { "#" * [math]::Floor($count * 50 / $Requests) }
 
 function Invoke-Round {
-  $v1 = 0; $v2 = 0; $err = 0
+  $v1 = 0; $v2 = 0; $limited = 0; $err = 0
   for ($i = 0; $i -lt $Requests; $i++) {
     try {
       $resp = Invoke-WebRequest -Uri $Url -Headers $headers -UseBasicParsing -TimeoutSec 2
       $runtime = "$($resp.Headers['X-Service-Runtime'])"
       if ($runtime -like "spring*") { $v1++ } elseif ($runtime -like "quarkus*") { $v2++ } else { $err++ }
-    } catch { $err++ }
+    } catch {
+      $status = 0
+      if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+      if ($status -eq 429) { $limited++ } else { $err++ }   # 429 = Kong rate-limiting
+    }
   }
-  "{0}  v1 spring {1,3} {2,-50} | v2 quarkus {3,3} {4,-50} | err {5}" -f (Get-Date -Format "HH:mm:ss"), $v1, (Get-Bar $v1), $v2, (Get-Bar $v2), $err
+  "{0}  v1 spring {1,3} {2,-50} | v2 quarkus {3,3} {4,-50} | 429 {5,3} | err {6}" -f (Get-Date -Format "HH:mm:ss"), $v1, (Get-Bar $v1), $v2, (Get-Bar $v2), $limited, $err
 }
 
 if ($Loop) {
