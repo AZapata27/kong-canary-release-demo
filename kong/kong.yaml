@@ -74,11 +74,13 @@ services:
     plugins:
       # Plugin = comportamiento añadido sin tocar el backend.
       - name: correlation-id          # cada request lleva un X-Request-ID trazable
+        instance_name: cart-api-correlation-id   # nombre único en el CP: es la columna "Name" de la UI de Konnect
         config:
           header_name: X-Request-ID
           generator: uuid#counter
           echo_downstream: true
       - name: response-transformer    # deja visible qué ruta sirvió la respuesta
+        instance_name: cart-api-response-transformer
         config:
           add:
             headers:
@@ -88,6 +90,7 @@ services:
       # así que con 80/s solo las últimas de cada ráfaga salen 429.
       # Súbelo (o quítalo) por PR y el cambio llega al data plane en segundos.
       - name: rate-limiting
+        instance_name: cart-api-rate-limiting
         config:
           second: 80            # ventana fija de 1 s por cliente
           limit_by: ip          # sin Consumers autenticados, cada IP cliente tiene su propio contador
@@ -111,6 +114,7 @@ services:
         # Una Route con condición de header gana sobre la que solo tiene path.
     plugins:
       - name: response-transformer
+        instance_name: cart-api-v2-direct-response-transformer
         config:
           add:
             headers:
@@ -138,6 +142,7 @@ services:
         methods: [GET, POST, PUT, DELETE]
     plugins:
       - name: canary
+        instance_name: cart-api-canary-plugin-canary
         config:
           percentage: 20       # % de USUARIOS (no de requests) en v2. En producción se empieza en 1-5 %.
           hash: header         # consumer | ip | header | allow | deny | none
@@ -146,17 +151,20 @@ services:
           upstream_fallback: true           # v2 sin targets sanos => la request va a v1
           canary_by_header_name: X-Canary   # X-Canary: always => v2, never => v1 (QA / soporte)
       - name: correlation-id
+        instance_name: cart-api-canary-plugin-correlation-id
         config:
           header_name: X-Request-ID
           generator: uuid#counter
           echo_downstream: true
       - name: rate-limiting    # misma protección que la ruta por pesos
+        instance_name: cart-api-canary-plugin-rate-limiting
         config:
           second: 80
           limit_by: ip
           policy: local
           hide_client_headers: false
       - name: response-transformer
+        instance_name: cart-api-canary-plugin-response-transformer
         config:
           add:
             headers:
