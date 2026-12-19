@@ -194,12 +194,12 @@ Si solo quieres vaciar la configuración sin borrar el CP: `deck gateway reset -
 kong/kong.yaml                 # estado deseado de Kong (fuente de verdad)
 docker-compose.yml             # capa 2: data plane híbrido (los backends van en el repo cart-service)
 scripts/set-canary.ps1|.sh     # cambia pesos (y opcionalmente push)
+scripts/start-ramp.ps1|.sh     # reprograma la rampa automática (start = ahora + N min)
+scripts/watch-ramp.ps1|.sh     # muestra cómo sube el % de usuarios en v2 durante la rampa
 scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
 scripts/new-dp-cert.ps1        # llave + certificado del DP (openssl en Docker)
 scripts/bootstrap-konnect.sh   # alternativa bash a konnect-iac-poc
 scripts/sync-dashboard.sh      # plan/apply del dashboard de Konnect Analytics
-scripts/start-ramp.ps1|.sh     # reprograma la rampa automática (start = ahora + N min)
-scripts/watch-ramp.ps1|.sh     # muestra cómo sube el % de usuarios en v2 durante la rampa
 analytics/dashboard.json       # definición del dashboard (como código)
 .github/workflows/canary-release.yml        # PR: validate + diff | main: sync
 .github/workflows/analytics-dashboard.yml   # PR: plan | main: apply del dashboard
