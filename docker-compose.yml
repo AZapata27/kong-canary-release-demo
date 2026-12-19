@@ -71,7 +71,6 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=3d
-      - --web.enable-remote-write-receiver   # k6 envía sus métricas por remote write
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
@@ -125,7 +124,7 @@ services:
 
   # Perfil "loadtest": k6 en contenedor, sin instalar nada. Se usa con "docker compose run":
   #   docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load /scripts/canary.js
-  # Sus métricas van a Prometheus (remote write) y se ven en el dashboard "Canary release".
+  # Sus métricas salen por OTLP al otel-collector -> Prometheus, y se ven en el dashboard "Canary release".
   k6:
     image: grafana/k6:${K6_VERSION:-2.4.0}
     profiles: [loadtest]
@@ -133,10 +132,15 @@ services:
       - ./k6:/scripts:ro
     environment:
       BASE_URL: ${K6_BASE_URL:-http://kong-dp:8000}
-      K6_OUT: ${K6_OUT:-experimental-prometheus-rw}    # K6_OUT= (vacío) para correr sin Prometheus
-      K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
-      K6_PROMETHEUS_RW_TREND_STATS: p(50),p(95),p(99),avg,max
-      K6_PROMETHEUS_RW_PUSH_INTERVAL: 5s
+      # Salida OpenTelemetry (reemplaza a experimental-prometheus-rw, deprecada en k6 2.x):
+      # k6 -> OTel Collector (OTLP gRPC :4317) -> Prometheus. K6_OUT= (vacío) para correr sin métricas.
+      K6_OUT: ${K6_OUT:-opentelemetry}
+      K6_OTEL_EXPORTER_PROTOCOL: grpc
+      K6_OTEL_GRPC_EXPORTER_ENDPOINT: otel-collector:4317
+      K6_OTEL_GRPC_EXPORTER_INSECURE: "true"   # red interna de docker compose, sin TLS
+      K6_OTEL_METRIC_PREFIX: k6_
+      K6_OTEL_SERVICE_NAME: k6
+      K6_OTEL_EXPORT_INTERVAL: 5s
       K6_WEB_DASHBOARD: ${K6_WEB_DASHBOARD:-false}     # true + "run --service-ports" -> http://localhost:5665
       K6_NO_USAGE_REPORT: "true"
     ports:

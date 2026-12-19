@@ -249,7 +249,7 @@ Qué hace `k6/canary.js`:
 - **Por versión**: cada respuesta se etiqueta con `X-Service-Runtime`, así k6 mide errores y latencia de v1 y v2 por separado (`canary_errors`, `canary_latency`).
 - **Thresholds** (criterios de aceptación): fallas técnicas < 1 %, p95 < 500 ms, checks > 99 %, y v2 con < 1 % de errores y p95 < 300 ms. Si v2 pasa del 5 % de errores, k6 **aborta** la prueba: es el mismo criterio que usarías para el rollback. k6 sale con código ≠ 0 si un threshold falla, así que sirve como *quality gate* en CI.
 - **429 y 422 no son fallas técnicas**: el 429 es Kong protegiendo (se mide aparte, `rate_limited`) y el 422 es una regla de negocio (sin stock).
-- Las métricas van a Prometheus (remote write) y aparecen en la fila **"Prueba de carga k6"** del dashboard, junto a lo que mide Kong.
+- Las métricas salen por **OpenTelemetry** (`--out opentelemetry`, OTLP gRPC) al mismo OTel Collector que recibe a Kong, que las expone a Prometheus; aparecen en la fila **"Prueba de carga k6"** del dashboard, junto a lo que mide Kong.
 
 **Buenas prácticas de pruebas de carga** (y dónde las aplica este script):
 
