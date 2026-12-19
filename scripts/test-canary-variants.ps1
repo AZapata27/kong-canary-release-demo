@@ -6,10 +6,9 @@
   .\scripts\test-canary-variants.ps1                    # groups + sticky, una pasada
   .\scripts\test-canary-variants.ps1 -Variant groups    # canary solo para testers (key-auth + ACL)
   .\scripts\test-canary-variants.ps1 -Variant sticky    # 20 % de usuarios, sticky (/plugin)
-  .\scripts\test-canary-variants.ps1 -Variant ramp      # sigue la rampa automática cada 15 s (Ctrl+C)
 #>
 param(
-  [ValidateSet("all", "groups", "sticky", "ramp")] [string]$Variant = "all",
+  [ValidateSet("all", "groups", "sticky")] [string]$Variant = "all",
   [string]$Base = "http://localhost:8000",
   [int]$Users = 50
 )
@@ -62,14 +61,4 @@ if ($Variant -in "all", "sticky") {
   Test-Case "X-Canary: always -> v2 (forzado QA)"      "/plugin/version" @{ "X-Canary" = "always"; "X-User-Id" = "user-1" } "v2"
   Test-Case "X-Canary: never -> v1"                    "/plugin/version" @{ "X-Canary" = "never"; "X-User-Id" = "user-1" } "v1"
   ""
-}
-
-if ($Variant -eq "ramp") {
-  "== Variante ramp (/plugin-ramp): el % de usuarios en v2 sube solo con el tiempo (Ctrl+C para salir)"
-  while ($true) {
-    $r = Test-Sticky "/plugin-ramp/version"
-    $pct = [math]::Round($r.OnV2 * 100 / $Users)
-    "{0}  usuarios en v2 {1,3} % {2,-50} | mixtos {3}" -f (Get-Date -Format "HH:mm:ss"), $pct, ("#" * [math]::Floor($pct / 2)), $r.Mixed
-    Start-Sleep -Seconds 15
-  }
 }
