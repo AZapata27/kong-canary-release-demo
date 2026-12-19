@@ -215,6 +215,58 @@ Guion sugerido: con el loop corriendo, mergea un PR que pase los pesos de 95/5 a
 | **OTel Collector** | Agente que recibe, transforma y reenvía telemetría. | Desacopla a Kong de los backends: Kong habla OTLP y el collector decide si va a Tempo, Loki, Prometheus o a un SaaS. Aquí además **borra credenciales** de los logs (`apikey`, `Authorization`, cookies) y deriva la métrica por versión. |
 | **Prometheus / Loki / Tempo** | Bases de métricas, logs y trazas. | Equivalentes gestionados: Grafana Cloud, Amazon Managed Prometheus + CloudWatch/X-Ray, Azure Monitor, Google Cloud Monitoring/Trace, Datadog o Dynatrace. Cambiar de destino es cambiar el exporter del collector. |
 | **Provisioning de Grafana** | Datasources y dashboards definidos en archivos. | Nada se crea a mano: `observability/grafana/provisioning`. Si ajustas el dashboard en la UI, exporta el JSON y súbelo por PR. |
+| **Propagación W3C (`traceparent`)** | Header estándar con el trace id, el id del span padre y si la traza está muestreada. | Kong lo inyecta hacia cart-service (`propagation.inject: [w3c]`); el backend lo lee y sus spans quedan como hijos de `kong.balancer`. Sin propagación cada lado crea una traza distinta y no se pueden unir. |
+| **Baggage (W3C)** | Pares clave=valor que viajan con la traza (header `baggage`) de servicio en servicio. | Está activo en v1 y v2 (`tracecontext,baggage`) por si cart-service llama a otro servicio. Kong no copia el correlation id a baggage, por eso se lleva como atributo. No pongas datos sensibles: viaja en claro. |
+| **Correlation id** | Id de negocio de la request (`X-Request-ID`) que pone el plugin correlation-id. | Se busca igual en todos lados con el nombre `correlation_id`: access log de Kong (lo deriva el collector), logs y spans de v1 y v2. |
+| **MDC** | *Mapped Diagnostic Context*: un mapa por hilo que el logger agrega a cada línea. | v1 (Logback) y v2 (JBoss Logging) guardan ahí `trace_id`, `span_id` y `correlation_id`: cada log queda atado a su traza sin pasar ids por el código. |
+
+### Trazas de punta a punta: Kong → cart-service v1 / v2
+
+Antes la traza terminaba en `kong.balancer` porque los backends no estaban instrumentados. Ahora
+v1 (OpenTelemetry Java agent) y v2 (`quarkus-opentelemetry`) leen el `traceparent` de Kong y
+envían sus spans y logs al mismo collector (`host.docker.internal:4318`). Ver el README de
+cart-service.
+
+```mermaid
+sequenceDiagram
+  participant C as Cliente
+  participant K as Kong DP
+  participant S as cart-service v1/v2
+  participant O as OTel Collector
+  C->>K: GET /version
+  K->>S: traceparent: 00-<trace_id>-<span kong.balancer>-01<br/>X-Request-ID: <correlation id>
+  S-->>K: 200 + X-Service-Version
+  K-->>O: spans kong.* + access log (trace_id, correlation_id)
+  S-->>O: spans GET /version, SQL + logs (trace_id, correlation_id)
+  O-->>O: Tempo (una sola traza) / Loki
+```
+
+```powershell
+# 1. Kong: mergear el PR; el workflow canary-release corre deck gateway sync contra Konnect
+
+# 2. Collector y Grafana leen archivos montados: "up -d" NO los recarga, hay que reiniciarlos
+docker compose --profile observability up -d
+docker compose --profile observability restart otel-collector grafana
+
+# 3. cart-service (repo aparte): reconstruir y recrear v1 y v2 con la telemetría
+docker compose up -d --build --force-recreate cart-v1 cart-v2
+
+# 4. Generar tráfico y abrir Grafana -> Explore -> Tempo
+.\scripts\traffic.ps1 -Url http://localhost:8000/version -Users 5
+```
+
+Consultas útiles en Grafana → Explore:
+
+| Qué | Dónde | Consulta |
+|---|---|---|
+| Trazas que llegaron a v2 | Tempo (TraceQL) | `{resource.service.name="cart-service" && resource.service.version="2.0.0"}` |
+| La traza de un correlation id | Tempo | `{span.correlation_id="<X-Request-ID de la respuesta>"}` |
+| Todos los logs de un correlation id | Loki | `{service_name=~"kong-dp\|cart-service"} \| correlation_id="<id>"` |
+| Logs de la app con su traza | Loki | `{service_name="cart-service"}`: el botón *Ver traza en Tempo* sale del `trace_id` |
+
+Desde una traza, *Logs for this span* trae los logs de Kong y de cart-service de esa misma request.
+cart-service solo traza lo que Kong trazó (`parentbased_always_off`), así que con
+`KONG_TRACING_SAMPLING_RATE=0.1` también v1 y v2 guardan el 10 %.
 
 Notas:
 
