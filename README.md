@@ -28,7 +28,7 @@ flowchart LR
 | **Upstream** | Balanceador virtual con health checks. | Es la pieza que hace el canary. Revisa `/health/readiness` de cada versión y saca del reparto la que falle. |
 | **Target** | Una instancia real (`host:puerto`) con un `weight`. | Cambiar el peso es cambiar el % de tráfico. |
 | **Plugin** | Comportamiento añadido sin tocar el backend. | `correlation-id` (trazabilidad) y `response-transformer` (marca qué ruta respondió). |
-| **rate-limiting** | Plugin que limita peticiones por ventana de tiempo y responde `429`. | Protege a los backends durante el canary. Aquí: 25 req/s por IP, contador `local` en el data plane. `traffic.ps1` muestra los 429 en su propia columna. |
+| **rate-limiting** | Plugin que limita peticiones por ventana de tiempo y responde `429`. | Protege a los backends durante el canary. Aquí: 80 req/s por IP, contador `local` en el data plane. `traffic.ps1` muestra los 429 en su propia columna. |
 | **decK** | CLI declarativa: compara un YAML con Kong y aplica las diferencias. | Permite GitOps: PR = diff, merge = sync. |
 | **select_tags** | Tag con el que decK marca y filtra lo que gestiona. | decK solo toca entidades `poc-canary`; no borra nada más del CP. |
 
@@ -146,7 +146,7 @@ Variante A/B por header (testers internos siempre en v2):
 .\scripts\traffic.ps1 -Requests 30 -Header "X-Canary: always"   # bash: HEADER="X-Canary: always" ./scripts/traffic.sh 30
 ```
 
-Rate limiting en vivo: el plugin `rate-limiting` de `cart-api` permite 25 req/s por IP. El loop manda ráfagas algo más rápidas, así que la columna `429` muestra unas cuantas respuestas rechazadas por Kong (no por el backend). Cambiar `second` en `kong/kong.yaml` por PR ajusta el límite en vivo.
+Rate limiting en vivo: el plugin `rate-limiting` de `cart-api` permite 80 req/s por IP. El loop manda ráfagas de 100 requests en ~1.2 s (~85 req/s), así que la columna `429` muestra unas cuantas respuestas rechazadas por Kong (no por el backend). Cambiar `second` en `kong/kong.yaml` por PR ajusta el límite en vivo.
 
 Observabilidad: Konnect > Analytics, filtrando por el control plane `poc-canary` y el service `cart-api`.
 
