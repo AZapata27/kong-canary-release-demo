@@ -20,7 +20,7 @@ datasources:
     editable: false
     jsonData:
       maxLines: 200
-      # Desde un access log, salta a la traza de esa misma request en Tempo.
+      # Desde un log (access log de Kong o log de cart-service), salta a la traza de esa request.
       derivedFields:
         - name: TraceID
           matcherType: label
@@ -43,6 +43,7 @@ datasources:
         spanEndTimeShift: "1m"
         filterByTraceID: false
         customQuery: true
-        query: '{service_name="kong-dp"} | trace_id="$${__trace.traceId}"'
+        # Kong (access log) + cart-service v1/v2 (logs de la app): todos los logs de esa traza.
+        query: '{service_name=~"kong-dp|cart-service"} | trace_id="$${__trace.traceId}"'
       nodeGraph:
         enabled: true
