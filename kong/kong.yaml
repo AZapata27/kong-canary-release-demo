@@ -27,9 +27,9 @@ upstreams:
       # Target = instancia real (host:puerto). El peso define el % de tráfico.
       # CANARY-WEIGHTS (las dos líneas weight las reescribe scripts/set-canary.sh)
       - target: orders-v1:5678
-        weight: 95
+        weight: 50
       - target: orders-v2:5678
-        weight: 5
+        weight: 50
 
 services:
   # Service = la API "lógica". Apunta al Upstream, no a un host fijo: así el canary es transparente.
