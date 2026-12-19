@@ -13,6 +13,11 @@
              vuelve lento mientras tanto.
     latency  v2 mas lenta sin llegar al timeout (por defecto 300 ms). NO hay redireccion: sirve para ver
              la degradacion en el panel de latencia y entender que lento != caido.
+    jitter   latencia muy variable en v2: -LatencyMs base (por defecto 200) +/- -JitterMs (por defecto 800),
+             recortada en 0. En la prueba local: p50 ~100 ms, p95 ~900 ms, p99 ~980 ms: sirve para ver la cola (p99) y los
+             casos borde en Grafana. El maximo (base + jitter = 1 s) queda por debajo del timeout de 2 s del
+             health check, asi que NO hay redireccion. Con -LatencyMs 1200 -JitterMs 1000 (hasta 2,2 s) algunos
+             health checks dan timeout: con 3 seguidos Kong saca a v2 (caso extremo, a proposito).
     off      quita todo el caos (Toxiproxy /reset). Kong devuelve v2 al reparto tras 2 chequeos OK (~3-6 s).
     status   muestra el estado de Toxiproxy y la salud de los Targets que ve Kong.
 
@@ -21,12 +26,15 @@
   .\scripts\chaos.ps1 down -Seconds 60   # v2 caida 60 s y luego se recupera sola
   .\scripts\chaos.ps1 slow -LatencyMs 4000
   .\scripts\chaos.ps1 latency
+  .\scripts\chaos.ps1 jitter                        # 200 +/- 800 ms: p99 ~980 ms
+  .\scripts\chaos.ps1 jitter -LatencyMs 1200 -JitterMs 1000   # caso extremo: roza el timeout
   .\scripts\chaos.ps1 off
   .\scripts\chaos.ps1 status
 #>
 param(
-  [Parameter(Mandatory = $true, Position = 0)][ValidateSet("down", "slow", "latency", "off", "status")][string]$Mode,
+  [Parameter(Mandatory = $true, Position = 0)][ValidateSet("down", "slow", "latency", "jitter", "off", "status")][string]$Mode,
   [int]$LatencyMs = 0,
+  [int]$JitterMs = -1,
   [int]$Seconds = 0,
   [string]$Toxiproxy = "http://localhost:8474",
   [string]$Grafana = "http://localhost:3000",
@@ -92,6 +100,15 @@ switch ($Mode) {
         if ($LatencyMs -le 0) { $LatencyMs = 300 }
         Invoke-Toxi POST "/proxies/$Proxy/toxics" @{ name = "chaos_latency"; type = "latency"; stream = "downstream"; toxicity = 1.0; attributes = @{ latency = $LatencyMs; jitter = [int]($LatencyMs / 10) } } | Out-Null
         $desc = "v2 degradada: +$LatencyMs ms (no llega al timeout: no hay redireccion)"
+      }
+      "jitter" {
+        if ($LatencyMs -le 0) { $LatencyMs = 200 }
+        if ($JitterMs -lt 0) { $JitterMs = 800 }
+        # Toxiproxy suma a cada respuesta un valor uniforme entre -jitter y +jitter; si queda negativo, 0.
+        Invoke-Toxi POST "/proxies/$Proxy/toxics" @{ name = "chaos_jitter"; type = "latency"; stream = "downstream"; toxicity = 1.0; attributes = @{ latency = $LatencyMs; jitter = $JitterMs } } | Out-Null
+        $max = $LatencyMs + $JitterMs
+        $desc = "v2 con jitter: $LatencyMs +/- $JitterMs ms (maximo $max ms)"
+        if ($max -ge 2000) { Write-Warning "El maximo ($max ms) supera el timeout de 2 s del health check: espera que Kong saque a v2 a ratos." }
       }
     }
     Add-Annotation "Caos ON: $desc" @("on", $Mode)
