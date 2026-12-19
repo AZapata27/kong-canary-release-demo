@@ -134,6 +134,8 @@ function trackAffinity(runtime) {
     usersOnV2.add(runtime === 'quarkus');
   } else if (runtime !== firstRuntime) {
     affinityBreaks.add(1);
+    // Deja rastro para buscarlo en Loki (canary_user) y Tempo: quién cambió, de qué a qué y cuándo.
+    console.warn(`afinidad rota: k6-user-${__VU} ${firstRuntime} -> ${runtime} a las ${new Date().toISOString()}`);
     firstRuntime = runtime;   // cuenta cada cambio una vez
   }
 }

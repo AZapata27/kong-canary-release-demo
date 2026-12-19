@@ -245,6 +245,15 @@ docker compose --profile observability --profile loadtest run --rm k6 run -e SCE
 
 Con `TARGET=plugin` k6 además valida la afinidad: `users_on_v2` (debe acercarse al 20 % configurado; con pocos usuarios varía) y el threshold `affinity_breaks: count==0` (ningún usuario ve v1 y v2 mezcladas; si pasa, la prueba falla). Ojo: el 20 % del plugin es de **usuarios**, no de requests; sin `TARGET=plugin` k6 va a la ruta por pesos y ves el % del Upstream (por ejemplo 5 %).
 
+Si `affinity_breaks` sale mayor que 0, k6 imprime `afinidad rota: k6-user-N quarkus -> spring-boot a las <hora>`. La causa más común es `upstream_fallback: true`: si el health check activo marca v2 como no sano un momento (por ejemplo dos timeouts de `/health/readiness`), los usuarios de v2 pasan a v1 y vuelven cuando v2 sana, es decir, 2 cambios por usuario. Es el fallback funcionando, no un error del plugin. Para confirmarlo:
+
+```powershell
+# ¿Kong marcó v2 como no sano durante la prueba?
+docker logs kong-dp 2>&1 | Select-String "unhealthy|healthy"
+```
+
+En Grafana (Explore → Loki) el recorrido de un usuario: `{service_name="kong-dp"} | canary_user="k6-user-12"`, y en el dashboard del canary el panel "Targets caídos".
+
 **Ver los resultados de k6: dos opciones nativas**
 
 | | Opción 1: web dashboard de k6 | Opción 2: dashboard oficial de k6 en Grafana |
