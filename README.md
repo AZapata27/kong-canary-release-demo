@@ -170,17 +170,120 @@ Buenas prácticas que muestra esta variante:
 - **Forzar la versión (QA o soporte):** `-Header "X-Canary: always"` manda a v2 y `"X-Canary: never"` a v1, sin importar el porcentaje.
 - **El porcentaje se sube por PR**, no con una rampa por tiempo, porque el plugin no mira métricas de error.
 
-Observabilidad: el dashboard **"PoC canary – cart-service"** de Konnect Analytics también es código (`analytics/dashboard.json`). Un PR que lo cambie corre `plan` y el merge corre `apply` (workflow `analytics-dashboard`, script `scripts/sync-dashboard.sh`). Muestra requests, tasa de error, latencia p95, tráfico por ruta (pesos vs header vs plugin), códigos de respuesta con los 429 y la latencia de Kong frente a la del backend. Konnect no separa por target del upstream, así que el reparto v1/v2 se sigue viendo en `traffic.ps1`.
+Observabilidad: el dashboard **"PoC canary – cart-service"** de Konnect Analytics también es código (`analytics/dashboard.json`). Un PR que lo cambie corre `plan` y el merge corre `apply` (workflow `analytics-dashboard`, script `scripts/sync-dashboard.sh`). Muestra requests, tasa de error, latencia p95, tráfico por ruta (pesos vs header vs plugin), códigos de respuesta con los 429 y la latencia de Kong frente a la del backend. Konnect no separa por target del upstream: el reparto v1/v2 se ve en `traffic.ps1` y en el Grafana local del paso 7.
 
-### 7. Insomnia
+### 7. Observabilidad local: Grafana con el dashboard del canary
+
+Konnect Analytics no separa el tráfico por Target, así que no puede mostrar el reparto v1/v2. Este perfil levanta, en tu Docker, un stack de observabilidad que sí lo hace, con todo como código:
+
+```mermaid
+flowchart LR
+  dp[Kong DP<br/>plugin opentelemetry<br/>plugin prometheus] -- "OTLP/HTTP: trazas + access logs" --> col[OTel Collector]
+  col -- trazas --> tempo[(Tempo)]
+  col -- logs --> loki[(Loki)]
+  col -- "kong_canary_requests_total<br/>(conector count)" --> prom[(Prometheus)]
+  prom -- "scrape :8100/metrics" --> dp
+  tempo & loki & prom --> graf[Grafana :3000<br/>dashboard Canary release]
+```
+
+```powershell
+docker compose --profile observability up -d     # DP + collector + Prometheus + Tempo + Loki + Grafana
+docker compose --profile observability ps        # todo "running"; kong-dp "healthy"
+start http://localhost:3000                      # abre directo el dashboard (sin login: solo demo local)
+.\scripts\traffic.ps1 -Loop                      # terminal 1: tráfico por pesos
+.\scripts\traffic.ps1 -Url http://localhost:8000/plugin/version -Users 20 -Loop   # terminal 2: afinidad
+```
+
+Los plugins `prometheus` y `opentelemetry` se aplican como todo lo demás: están al final de `kong/kong.yaml` y entran con el PR + decK sync. Las variables `KONG_TRACING_*` del data plane ya vienen en `docker-compose.yml` (si cambias el compose, `docker compose up -d` recrea el contenedor).
+
+**Qué muestra el dashboard "Kong · Canary release"** (`observability/grafana/dashboards/canary-release.json`):
+
+| Panel | Pregunta que responde | Fuente |
+|---|---|---|
+| % del tráfico en v2, reparto apilado al 100 % | ¿Cuánto tráfico está atendiendo v2 ahora? | `kong_canary_requests_total` (access logs → Prometheus) |
+| Reparto por variante | ¿Cómo reparte cada ruta? pesos 95/5, header 100 % v2, plugin 20 % de usuarios | ídem, por `kong_route_name` |
+| Errores 5xx y latencia p50/p95 por versión | ¿v2 está tan sana como v1? Si no, rollback | Prometheus y Loki (`kong.latency.upstream`) |
+| Respuestas por código | ¿Cuántos 429 pone el rate limiting? | plugin prometheus (`kong_http_requests_total`, `source=kong`) |
+| Salud de cada Target | ¿El health check sacó a v2 del reparto? | plugin prometheus (`kong_upstream_target_health`) |
+| Afinidad | ¿El plugin canary deja a cada usuario siempre en la misma versión? Compara con `cart-route`, donde se mezclan | Loki (`X-User-Id` del access log) |
+| Access logs y trazas | ¿Qué pasó en una request concreta? Del log saltas a la traza | Loki y Tempo |
+
+Guion sugerido: con el loop corriendo, mergea un PR que pase los pesos de 95/5 a 50/50 y en 10-20 s la franja naranja del reparto crece a la mitad. Luego `docker stop cart-v2`: el panel de salud marca v2 unhealthy y el reparto vuelve solo a v1, sin errores para el cliente.
+
+**Conceptos de observabilidad que usa:**
+
+| Concepto | Qué es | Por qué importa aquí |
+|---|---|---|
+| **Plugin prometheus** | Expone métricas del gateway en `/metrics` de la Status API (`:8100`). | Cuenta requests, códigos y latencias por Service/Route, y la salud de cada Target. Con Konnect se lee en la Status API porque el DP híbrido no tiene Admin API. **No** cuenta requests por Target. |
+| **Plugin opentelemetry** | Envía trazas, access logs y logs de runtime por OTLP (estándar abierto). | El access log trae los headers de respuesta (`X-Service-Runtime`, `X-Service-Version`) y el puerto del Target (`kong.upstream.try.1.port`): con eso sí se ve el reparto real v1/v2. |
+| **tracing_instrumentations** | Config del DP (`KONG_TRACING_INSTRUMENTATIONS`) que activa los spans internos de Kong. | Sin ella el plugin no tiene trazas que enviar. El span `kong.balancer` muestra qué Target eligió Kong. `KONG_TRACING_SAMPLING_RATE=1.0` traza el 100 % (en producción se baja). |
+| **Span / traza** | Una traza es el recorrido de una request; cada paso (router, plugin, balanceador) es un span. | Explica *por qué* una request fue lenta o a qué versión fue. |
+| **OTel Collector** | Agente que recibe, transforma y reenvía telemetría. | Desacopla a Kong de los backends: Kong habla OTLP y el collector decide si va a Tempo, Loki, Prometheus o a un SaaS. Aquí además **borra credenciales** de los logs (`apikey`, `Authorization`, cookies) y deriva la métrica por versión. |
+| **Prometheus / Loki / Tempo** | Bases de métricas, logs y trazas. | Equivalentes gestionados: Grafana Cloud, Amazon Managed Prometheus + CloudWatch/X-Ray, Azure Monitor, Google Cloud Monitoring/Trace, Datadog o Dynatrace. Cambiar de destino es cambiar el exporter del collector. |
+| **Provisioning de Grafana** | Datasources y dashboards definidos en archivos. | Nada se crea a mano: `observability/grafana/provisioning`. Si ajustas el dashboard en la UI, exporta el JSON y súbelo por PR. |
+
+Notas:
+
+- **Sin el perfil**, el data plane sigue sirviendo tráfico normal; el plugin opentelemetry solo registra avisos porque no encuentra `otel-collector`. Para la demo en Konnect sin Grafana puedes ignorarlos.
+- Puertos usados en tu equipo: 3000 (Grafana), 9090 (Prometheus), 3100 (Loki), 3200 (Tempo), 4318 (OTLP) y 5665 (dashboard web de k6, opcional). Versiones fijadas en `docker-compose.yml`, cambiables con `GRAFANA_VERSION`, `OTELCOL_VERSION`, etc. en `.env`.
+- Requiere Kong Gateway 3.13 o superior (access logs del plugin opentelemetry). El DP usa 3.15.
+- Grafana entra sin login como Admin: es solo para tu equipo. No expongas el puerto 3000 en una red compartida.
+
+### 8. Pruebas de carga con k6 (usuarios virtuales en vez del loop de PowerShell)
+
+`traffic.ps1` sirve para *ver* el reparto en la terminal. Para una demo seria o una preventa usa **k6** (Grafana Labs, open source): simula usuarios con un flujo de negocio real, controla la carga con precisión y define criterios de aceptación. Corre en contenedor, sin instalar nada:
+
+```powershell
+# 1) Smoke: ¿funciona todo? (2 usuarios, 30 s). Córrelo siempre primero.
+docker compose --profile observability --profile loadtest run --rm k6 run /scripts/canary.js
+
+# 2) Load: carga normal (~10 flujos de compra/s ≈ 50 req/s) durante el canary. Mueve los pesos mientras corre.
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e DURATION=10m /scripts/canary.js
+
+# 3) Variante plugin canary (afinidad por usuario): mismo flujo por /plugin
+docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load -e PATH_PREFIX=/plugin /scripts/canary.js
+
+# Otros: -e SCENARIO=stress | spike | soak ; -e CHECKOUT_RATIO=0.1 (10 % hace checkout y gasta stock)
+# Dashboard web de k6 en vivo: $env:K6_WEB_DASHBOARD="true" y agrega --service-ports -> http://localhost:5665
+```
+
+Qué hace `k6/canary.js`:
+
+- **Un VU = un usuario** con `X-User-Id: k6-user-N` estable, así el plugin canary puede mantenerlo en su versión (afinidad).
+- **Flujo de negocio**: catálogo → crear carrito → agregar producto → ver carrito → checkout opcional. Como v1 y v2 comparten Postgres, un carrito creado en Spring se lee en Quarkus sin problema: el check `mismo carrito` lo comprueba.
+- **Think time** aleatorio entre pasos (0,5 a 2 s): sin pausas no simulas personas sino un ataque.
+- **Por versión**: cada respuesta se etiqueta con `X-Service-Runtime`, así k6 mide errores y latencia de v1 y v2 por separado (`canary_errors`, `canary_latency`).
+- **Thresholds** (criterios de aceptación): fallas técnicas < 1 %, p95 < 500 ms, checks > 99 %, y v2 con < 1 % de errores y p95 < 300 ms. Si v2 pasa del 5 % de errores, k6 **aborta** la prueba: es el mismo criterio que usarías para el rollback. k6 sale con código ≠ 0 si un threshold falla, así que sirve como *quality gate* en CI.
+- **429 y 422 no son fallas técnicas**: el 429 es Kong protegiendo (se mide aparte, `rate_limited`) y el 422 es una regla de negocio (sin stock).
+- Las métricas van a Prometheus (remote write) y aparecen en la fila **"Prueba de carga k6"** del dashboard, junto a lo que mide Kong.
+
+**Buenas prácticas de pruebas de carga** (y dónde las aplica este script):
+
+| Tipo | Para qué | Aquí |
+|---|---|---|
+| **Smoke** | Validar script y entorno con carga mínima | `SCENARIO=smoke` (por defecto) |
+| **Load** | Comportamiento con la carga normal esperada | `load`: rampa 1 min, meseta, bajada |
+| **Stress** | Encontrar el punto de quiebre por encima de lo normal | `stress`: hasta ~40 flujos/s; verás 429 del rate limiting |
+| **Spike** | Pico súbito y recuperación | `spike` |
+| **Soak** | Fugas (memoria, conexiones) con carga moderada por horas | `soak` (30 min por defecto; útil para comparar JVM vs Quarkus nativo) |
+
+- **Modelo abierto vs cerrado**: los escenarios load/stress/spike/soak usan `arrival-rate` (k6 inicia N flujos por segundo aunque el sistema se ponga lento, como usuarios reales). El modelo cerrado (`vus`) esconde la degradación porque los usuarios esperan.
+- **Rampa de subida y bajada**: nunca arranques en frío con toda la carga; mide en la meseta.
+- **Datos de prueba**: usa SKUs con stock alto y checkout opcional; el checkout gasta inventario real de la base compartida. Para repetir, reinicia la base de cart-service (`docker compose down -v`).
+- **Mide desde los dos lados**: k6 (lo que siente el cliente) y Kong/backends (lo que pasa adentro). La diferencia es red + gateway.
+- **Un solo origen = una sola IP**: el rate limiting es por IP (80 req/s), así que k6 lo alcanza antes que cientos de clientes reales. En stress es lo que queremos ver; para medir capacidad pura, sube el límite por PR o usa `limit_by: header`.
+- **Nunca contra producción ni contra un cliente sin acuerdo escrito** (ventana, volumen, contactos y criterio de parada). Una prueba de carga no avisada es indistinguible de un ataque DoS.
+- **Corre el generador cerca pero fuera del sistema bajo prueba**: aquí comparten tu equipo, así que los números sirven para comparar v1 vs v2, no como capacidad absoluta.
+
+### 9. Insomnia
 
 - **Import rápido:** Insomnia > Import > `insomnia/canary-collection.yaml` (colección y entorno) u `openapi/cart-api.yaml` (contrato de cart-service, copia de su `api/openapi.yaml`).
 - **Git Sync:** desde Insomnia 12.6 cada proyecto Git Sync es un repositorio Git completo. Si quieres usarlo, conviene un repo propio para el proyecto de Insomnia, no este.
 
-### 8. Limpieza
+### 10. Limpieza
 
 ```powershell
-docker compose down                                   # data plane
+docker compose --profile observability down          # data plane + observabilidad (-v borra métricas, logs y trazas)
 cd $HOME\dev\cart-service; docker compose down      # backends (agrega -v para borrar la base)
 ```
 
@@ -201,6 +304,9 @@ scripts/new-dp-cert.ps1        # llave + certificado del DP (openssl en Docker)
 scripts/bootstrap-konnect.sh   # alternativa bash a konnect-iac-poc
 scripts/sync-dashboard.sh      # plan/apply del dashboard de Konnect Analytics
 analytics/dashboard.json       # definición del dashboard (como código)
+observability/                 # perfil observability: OTel Collector, Prometheus, Tempo, Loki
+observability/grafana/         # datasources y dashboard "Canary release" provisionados como código
+k6/canary.js                   # prueba de carga: usuarios virtuales, flujo de compra, thresholds por versión
 .github/workflows/canary-release.yml        # PR: validate + diff | main: sync
 .github/workflows/analytics-dashboard.yml   # PR: plan | main: apply del dashboard
 insomnia/  openapi/            # pruebas visuales y contrato de cart-service
@@ -210,12 +316,13 @@ insomnia/  openapi/            # pruebas visuales y contrato de cart-service
 
 - Ningún token ni llave en el repo. El token de Konnect va en GitHub Secrets; la llave del DP en `certs/` (ignorada).
 - Para clientes: usa System Accounts con permisos mínimos y el environment `konnect-demo` con aprobación manual antes del sync.
+- El OTel Collector borra `Authorization`, `apikey`, `x-api-key` y cookies de los access logs antes de guardarlos (`observability/otel-collector.yaml`). Si agregas otro header sensible, agrégalo ahí.
 - El certificado del DP vence al año. Para rotarlo: `.\scripts\new-dp-cert.ps1 -Force` y PR con el nuevo `.crt` en konnect-iac-poc.
 
 ## Siguientes pasos posibles
 
 - Plugin **Canary Release**: probar `hash: allow` con `groups` (canary solo para un grupo ACL de testers) y la rampa automática `start`/`duration`/`steps`.
-- Rollback automático: un job que lea las métricas de errores de v2 y vuelva a `set-canary.sh 0`.
+- Rollback automático: una alerta de Grafana sobre "% de errores 5xx por versión" que dispare un workflow que haga `set-canary.sh 0`.
 - Afinidad por cliente: `algorithm: consistent-hashing` con `hash_on: header` (por ejemplo `X-Customer-Id`) para que cada cliente se quede en una versión durante el canary.
 - Publicar las imágenes de cart-service en un registry (GHCR) para no tener que construirlas localmente.
 

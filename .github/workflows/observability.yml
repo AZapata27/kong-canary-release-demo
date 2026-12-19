@@ -1,0 +1,40 @@
+# Valida el perfil observability en cada PR que lo toque: cada herramienta revisa su propio
+# archivo con la MISMA versión de imagen que usa docker-compose.yml. Así un error de sintaxis
+# se detecta en el PR y no frente al cliente.
+name: observability
+
+on:
+  pull_request:
+    paths: ["observability/**", "k6/**", "docker-compose.yml", ".github/workflows/observability.yml"]
+  push:
+    branches: [main]
+    paths: ["observability/**", "k6/**", "docker-compose.yml", ".github/workflows/observability.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker compose (perfil observability)
+        env:
+          KONNECT_CP_ENDPOINT: example.us.cp.konghq.com
+          KONNECT_TP_ENDPOINT: example.us.tp.konghq.com
+        run: docker compose --profile observability config --quiet
+      - name: OTel Collector
+        run: docker run --rm -v "$PWD/observability:/o:ro" otel/opentelemetry-collector-contrib:0.167.0 validate --config=/o/otel-collector.yaml
+      - name: Prometheus
+        run: docker run --rm -v "$PWD/observability:/o:ro" --entrypoint promtool prom/prometheus:v3.17.0 check config /o/prometheus.yml
+      - name: Loki
+        run: docker run --rm -v "$PWD/observability:/o:ro" grafana/loki:3.7.11 -config.file=/o/loki.yaml -verify-config
+      - name: Tempo
+        run: docker run --rm -v "$PWD/observability:/o:ro" grafana/tempo:3.1.2 -config.file=/o/tempo.yaml -config.verify=true
+      - name: Script de k6 (sintaxis y opciones)
+        run: docker run --rm -v "$PWD/k6:/scripts:ro" grafana/k6:2.4.0 inspect /scripts/canary.js > /dev/null
+      - name: Dashboards de Grafana (JSON válido, uid y título)
+        run: |
+          for f in observability/grafana/dashboards/*.json; do
+            jq -e '.uid and .title and (.panels | length > 0)' "$f" > /dev/null && echo "ok $f"
+          done
