@@ -62,6 +62,15 @@ services:
           add:
             headers:
               - "X-Demo-Route:weighted"
+      # Rate limiting: protege a los backends durante el canary. Calibrado para la demo:
+      # traffic.ps1 -Loop manda ~25-35 req/s en ráfagas, así que algunas respuestas salen 429.
+      # Súbelo (o quítalo) por PR y el cambio llega al data plane en segundos.
+      - name: rate-limiting
+        config:
+          second: 25            # ventana fija de 1 s por cliente
+          limit_by: ip          # sin Consumers autenticados, cada IP cliente tiene su propio contador
+          policy: local         # contador en memoria del data plane (DB-less): rápido, por nodo
+          hide_client_headers: false   # expone X-RateLimit-Limit-Second / -Remaining-Second y RateLimit-*
 
   # Variante A/B: quien envíe el header X-Canary: always va directo a v2 (testers internos, QA).
   - name: cart-api-v2-direct
