@@ -406,9 +406,24 @@ Qué esperar. Los tiempos y la ruta por pesos los medí con Kong 3.15 DB-less y 
 | `down` | Conexiones rechazadas | Al instante con tráfico (pasivo: 2 fallos); ~6 s solo con el activo | Ruta por pesos: 0 errores (reintento en v1). Plugin: unos pocos 502 de usuarios de v2 hasta que abre el circuito; luego fallback a v1 |
 | `slow` | +3000 ms (`-LatencyMs`) | ~10 s (3 timeouts del activo) | Requests lentas a v2 hasta que sale del reparto |
 | `latency` | +300 ms | Nunca: no llega al timeout | Panel de latencia de v2 sube; el reparto no cambia |
+| `jitter` | 200 ± 800 ms por respuesta (recortado en 0) | Nunca con los valores por defecto (máximo 1 s < timeout de 2 s) | Medido: v2 p50 ~100 ms, p95 ~900 ms, p99 ~980 ms; v1 sigue en 1-2 ms |
 | `off` | — | Vuelve en ~3-6 s (2 chequeos OK) | Los usuarios sticky de v2 regresan a v2 |
 
 En k6 con `TARGET=plugin`, cada usuario de v2 suma 2 en `affinity_breaks` (v2 → v1 → v2): es el fallback funcionando.
+
+**Latencia de cola (p99) con `jitter`.** Toxiproxy suma a cada respuesta de v2 un retraso uniforme entre `base - jitter` y `base + jitter`; lo negativo queda en 0. Con 200 ± 800 ms, ~37 % de las respuestas no se retrasan y el resto se reparte entre 0 y 1 s: la mediana casi no se mueve, pero el p95 y el p99 se disparan. Es el caso típico en el que un promedio "se ve bien" y un usuario de cada cien espera un segundo. Los umbrales:
+
+- **Máximo por debajo de 2 s** (timeout del health check activo): v2 se degrada pero sigue en el reparto. Con `-LatencyMs 1200 -JitterMs 1000` el máximo llega a 2,2 s y algunos chequeos dan timeout; con 3 seguidos Kong saca a v2 un momento (caso extremo, a propósito).
+- **k6 corta cada request a los 10 s** (`REQUEST_TIMEOUT`), muy lejos del jitter: no verás timeouts del cliente salvo que subas mucho la base.
+- **Kong espera al backend hasta 60 s** (`read_timeout` por defecto del Service), así que no genera 504 en esta demo.
+
+```powershell
+.\scripts\chaos.ps1 jitter                                    # 200 ± 800 ms
+.\scripts\chaos.ps1 jitter -LatencyMs 1200 -JitterMs 1000     # caso extremo: roza el timeout del health check
+.\scripts\chaos.ps1 off
+```
+
+En Grafana, fila **"Latencia de cola (p99) y casos borde"**: p50/p95/p99 por versión medidos por Kong (con la franja roja del timeout del health check), los percentiles de todo el rango, las requests de más de 1 s y los 5xx por versión, y los mismos percentiles vistos desde k6.
 
 ### 10. Insomnia
 
