@@ -5,3 +5,9 @@
 *.key
 *.pem
 diff.txt
+
+# Terraform: el estado contiene la llave privada del DP
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfplan

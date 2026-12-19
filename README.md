@@ -29,36 +29,63 @@ flowchart LR
 | **decK** | CLI declarativa: compara un YAML con Kong y aplica las diferencias. | Permite GitOps: PR = diff, merge = sync. |
 | **select_tags** | Tag con el que decK marca y filtra lo que gestiona. | decK solo toca entidades `poc-canary`; no borra nada más del CP. |
 
+## Tres capas, tres herramientas
+
+| Capa | Qué es | Como código con |
+|---|---|---|
+| 1. Plataforma Konnect | Control plane híbrido y certificado del data plane | **Terraform** (`terraform/`, provider `kong/konnect`) |
+| 2. Runtime del data plane | El contenedor de Kong que procesa el tráfico | **Docker Compose** (`docker-compose.yml`) |
+| 3. Configuración del gateway | Services, Routes, Upstream, Targets, pesos, plugins | **decK** en GitOps (`kong/kong.yaml` + GitHub Actions) |
+
+Así nada se hace por clics y todo corre nativo en **Windows (PowerShell)**, Linux o macOS: no hace falta WSL ni bash.
+
 ## Requisitos
 
-- **Windows: usa WSL2 (Ubuntu) + Docker Desktop con el backend WSL2.** Los scripts son bash. Clona el repo dentro del filesystem de Linux (`~/dev/...`), no en `/mnt/c/...`: es mucho más rápido para Docker y evita problemas de permisos y saltos de línea.
-- Docker, `git`, `curl`, `jq`, `openssl` (en Ubuntu: `sudo apt install -y jq curl openssl`).
-- Opcional: [decK](https://developer.konghq.com/deck/) local para probar `deck gateway diff` antes de hacer push.
+- Docker Desktop (en Windows con el backend WSL2, que Docker Desktop instala y usa por debajo; no necesitas una distro Ubuntu).
+- `git` y **Terraform ≥ 1.6**. En Windows: `winget install Git.Git` y `winget install Hashicorp.Terraform` (cierra y abre PowerShell después). Haz commit de `terraform/.terraform.lock.hcl` tras el primer `init`.
 - Una organización de Konnect y un **Personal Access Token** (Konnect > tu perfil > Personal access tokens) con permisos de admin de control planes.
-- Opcional: Insomnia para probar visualmente.
+- Opcional: [decK](https://developer.konghq.com/deck/) local para probar `deck gateway diff` antes de hacer push, e Insomnia para probar visualmente.
+- Windows, una sola vez, para permitir scripts locales: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
 ## Paso a paso
 
+Los comandos están en PowerShell. En Linux/macOS/WSL usa el equivalente bash indicado.
+
 ### 1. Clonar (una sola vez)
 
-```bash
-mkdir -p ~/dev && cd ~/dev
+```powershell
+mkdir $HOME\dev -Force; cd $HOME\dev
 git clone https://github.com/AZapata27/kong-poc-canary-konnect.git
 cd kong-poc-canary-konnect
 ```
 
-### 2. Crear el control plane híbrido y el certificado del DP
+### 2. Crear el control plane híbrido y el certificado del DP (Terraform)
 
-```bash
-read -rs KONNECT_TOKEN && export KONNECT_TOKEN   # pega el token; no queda en el historial
-./scripts/bootstrap-konnect.sh poc-canary
+```powershell
+# Carga el token solo en esta ventana (no se ve al pegarlo ni queda en disco)
+$s = Read-Host "Token de Konnect" -AsSecureString
+$env:KONNECT_TOKEN = [Net.NetworkCredential]::new("", $s).Password
+
+cd terraform
+terraform init
+terraform plan      # muestra qué va a crear en Konnect
+terraform apply     # escribe "yes"
+cd ..
 ```
 
-El script (idempotente) busca o crea el control plane `poc-canary` de tipo híbrido, genera `certs/tls.crt` y `certs/tls.key`, pinea el certificado en el CP y escribe `.env` con los endpoints. `certs/` y `.env` están en `.gitignore`.
+Bash: `read -rs KONNECT_TOKEN && export KONNECT_TOKEN` y los mismos comandos `terraform`.
+
+Terraform crea el control plane `poc-canary` (tipo híbrido, `pinned_client_certs`), genera la llave y el certificado del DP (EC P-384, 1 año, se renueva solo con `terraform apply` a 30 días del vencimiento), pinea el certificado en el CP y escribe `certs/tls.crt`, `certs/tls.key` y `.env`. Todo eso está en `.gitignore`, igual que el estado de Terraform.
+
+> El estado (`terraform.tfstate`) contiene la llave privada del DP. En la PoC queda local e ignorado por git. Con un cliente, usa un backend remoto cifrado (S3, Azure Blob, GCS) y una System Account.
+>
+> Si ya existe un control plane `poc-canary` (por ejemplo, creado con el script bash), impórtalo antes del apply: `terraform import konnect_gateway_control_plane.poc <id-del-cp>`.
+
+`scripts/bootstrap-konnect.sh` queda como alternativa imperativa en bash (curl + jq + openssl).
 
 ### 3. Levantar el data plane y los backends
 
-```bash
+```powershell
 docker compose up -d
 docker compose ps        # kong-dp debe quedar healthy
 ```
@@ -78,24 +105,26 @@ Haz el primer sync con **Actions > canary-release > Run workflow**. A partir de 
 
 Terminal 1, tráfico en vivo:
 
-```bash
-LOOP=1 ./scripts/traffic.sh 100
+```powershell
+.\scripts\traffic.ps1 -Loop            # bash: LOOP=1 ./scripts/traffic.sh 100
 ```
 
 Terminal 2, mover el canary con GitOps:
 
-```bash
-./scripts/set-canary.sh 50 --push    # commit + push a main -> Actions hace el sync
-./scripts/set-canary.sh 100 --push   # v2 recibe todo el tráfico
-./scripts/set-canary.sh 0 --push     # rollback instantáneo a v1
+```powershell
+.\scripts\set-canary.ps1 50 -Push      # commit + push a main -> Actions hace el sync
+.\scripts\set-canary.ps1 100 -Push     # v2 recibe todo el tráfico
+.\scripts\set-canary.ps1 0 -Push       # rollback instantáneo a v1
 ```
+
+Bash: `./scripts/set-canary.sh 50 --push`.
 
 En una presentación es más vistoso hacerlo por **pull request**: el job `validate-and-diff` publica en el resumen del PR exactamente qué pesos cambian en Konnect, y el merge dispara el sync.
 
 Variante A/B por header (testers internos siempre en v2):
 
-```bash
-HEADER="X-Canary: always" ./scripts/traffic.sh 30
+```powershell
+.\scripts\traffic.ps1 -Requests 30 -Header "X-Canary: always"   # bash: HEADER="X-Canary: always" ./scripts/traffic.sh 30
 ```
 
 Observabilidad: Konnect > Analytics, filtrando por el control plane `poc-canary` y el service `orders-api`.
@@ -107,20 +136,23 @@ Observabilidad: Konnect > Analytics, filtrando por el control plane `poc-canary`
 
 ### 7. Limpieza
 
-```bash
+```powershell
 docker compose down
+cd terraform; terraform destroy; cd ..   # borra el control plane (y todo lo que decK puso en él)
+Remove-Item Env:KONNECT_TOKEN
 ```
 
-Para borrar las entidades en Konnect: `deck gateway reset --select-tag poc-canary` con las variables `DECK_KONNECT_*`, o borra el control plane desde la UI.
+Si solo quieres vaciar la configuración sin borrar el CP: `deck gateway reset --select-tag poc-canary` con las variables `DECK_KONNECT_*`.
 
 ## Estructura
 
 ```
 kong/kong.yaml                 # estado deseado de Kong (fuente de verdad)
-docker-compose.yml             # data plane híbrido + orders-v1 + orders-v2
-scripts/bootstrap-konnect.sh   # control plane + certificado del DP + .env
-scripts/set-canary.sh          # cambia pesos (y opcionalmente push)
-scripts/traffic.sh             # genera tráfico y muestra la distribución
+terraform/                     # capa 1: control plane + certificado del DP + .env
+docker-compose.yml             # capa 2: data plane híbrido + orders-v1 + orders-v2
+scripts/set-canary.ps1|.sh     # cambia pesos (y opcionalmente push)
+scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
+scripts/bootstrap-konnect.sh   # alternativa bash a terraform/
 .github/workflows/canary-release.yml   # PR: validate + diff | main: sync
 insomnia/  openapi/            # pruebas visuales
 ```
@@ -129,12 +161,11 @@ insomnia/  openapi/            # pruebas visuales
 
 - Ningún token ni llave en el repo. El token de Konnect va en GitHub Secrets; la llave del DP en `certs/` (ignorada).
 - Para clientes: usa System Accounts con permisos mínimos y el environment `konnect-demo` con aprobación manual antes del sync.
-- El certificado del DP vence a los 3 años; para rotarlo borra `certs/` y vuelve a correr el bootstrap.
+- El certificado del DP vence al año y `terraform apply` lo renueva a 30 días del vencimiento. Para rotarlo ya: `terraform apply -replace=tls_private_key.dp`.
 
 ## Siguientes pasos posibles
 
 - Plugin **Canary Release** (Enterprise): canary por porcentaje, por grupo de consumers o por tiempo, sin tocar pesos. Verificar que el plan de Konnect lo incluya.
-- Mover el bootstrap a **Terraform** (provider `kong/konnect`) para gestionar también el control plane como código declarativo.
 - Rollback automático: un job que lea las métricas de errores de v2 y vuelva a `set-canary.sh 0`.
 
 > Revisa y valida esta PoC antes de presentarla a un cliente.
