@@ -147,6 +147,12 @@ Variante A/B por header (testers internos siempre en v2):
 .\scripts\traffic.ps1 -Requests 30 -Header "X-Canary: always"   # bash: HEADER="X-Canary: always" ./scripts/traffic.sh 30
 ```
 
+Rampa automática con el plugin canary (`/plugin-ramp`): `start` + `duration: 600` + `steps: 10` sube un 10 % de usuarios por minuto hasta el 100 %, de forma sticky y con fallback a v1. Se reprograma con `.\scripts\start-ramp.ps1 -InMinutes 5` y un PR, y se observa así:
+
+```powershell
+.\scripts\watch-ramp.ps1      # % de usuarios en v2 cada 15 s (bash: ./scripts/watch-ramp.sh)
+```
+
 Rate limiting en vivo: el plugin `rate-limiting` de `cart-api` permite 80 req/s por IP. El loop manda ráfagas de 100 requests en ~1.2 s (~85 req/s), así que la columna `429` muestra unas cuantas respuestas rechazadas por Kong (no por el backend). Cambiar `second` en `kong/kong.yaml` por PR ajusta el límite en vivo.
 
 Variante con el plugin oficial **Canary Release** (ruta aparte `/plugin`, no afecta lo anterior). El 20 % de los **usuarios** (header `X-User-Id`) va a v2, y siempre los mismos:
@@ -192,6 +198,8 @@ scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
 scripts/new-dp-cert.ps1        # llave + certificado del DP (openssl en Docker)
 scripts/bootstrap-konnect.sh   # alternativa bash a konnect-iac-poc
 scripts/sync-dashboard.sh      # plan/apply del dashboard de Konnect Analytics
+scripts/start-ramp.ps1|.sh     # reprograma la rampa automática (start = ahora + N min)
+scripts/watch-ramp.ps1|.sh     # muestra cómo sube el % de usuarios en v2 durante la rampa
 analytics/dashboard.json       # definición del dashboard (como código)
 .github/workflows/canary-release.yml        # PR: validate + diff | main: sync
 .github/workflows/analytics-dashboard.yml   # PR: plan | main: apply del dashboard
