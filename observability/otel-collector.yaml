@@ -3,6 +3,7 @@
 #   trazas        -> Tempo
 #   logs          -> Loki (access logs de cada request + logs de runtime del data plane)
 #   access logs   -> conector count -> métrica kong_canary_requests_total (por versión) -> Prometheus
+#   métricas OTLP -> Prometheus (las de k6: --out opentelemetry)
 #
 # Por qué el conector count: el plugin prometheus de Kong cuenta por Service/Route, NO por Target.
 # El access log de Kong sí trae los headers de respuesta X-Service-Runtime / X-Service-Version que pone
@@ -112,4 +113,9 @@ service:
     metrics/canary:
       receivers: [count]
       processors: [deltatocumulative, batch]
+      exporters: [prometheus]
+    # k6 (y cualquier app que hable OTLP) envía métricas al collector; Prometheus las raspa en :8889.
+    metrics/otlp:
+      receivers: [otlp]
+      processors: [memory_limiter, deltatocumulative, batch]
       exporters: [prometheus]
