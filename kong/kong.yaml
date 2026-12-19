@@ -1,6 +1,11 @@
 # Configuración declarativa de Kong para la PoC de canary release.
 # La aplica decK (`deck gateway sync`) contra el control plane de Konnect.
-# NO edites los pesos a mano en medio de una demo: usa scripts/set-canary.sh.
+# NO edites los pesos a mano en medio de una demo: usa scripts/set-canary.ps1 (o .sh).
+#
+# Backend real: cart-service. v1 = Spring Boot, v2 = Quarkus, mismo contrato HTTP y
+# la MISMA base Postgres (repo AZapata27/cart-service). Corren en tu equipo con el
+# docker compose de cart-service (puertos 8081 y 8082) y el data plane los alcanza
+# por host.docker.internal.
 _format_version: "3.0"
 _info:
   select_tags:
@@ -9,12 +14,12 @@ _info:
 
 upstreams:
   # Upstream = balanceador virtual de Kong. Agrupa varios Targets y reparte el tráfico por peso.
-  - name: orders-upstream
-    algorithm: round-robin   # con round-robin ponderado los pesos se respetan de forma proporcional
+  - name: cart-upstream
+    algorithm: round-robin   # round-robin ponderado: los pesos se respetan de forma proporcional
     healthchecks:
       active:
         type: http
-        http_path: /
+        http_path: /health/readiness   # readiness de Spring Actuator y de SmallRye Health
         healthy:
           interval: 5
           successes: 1
@@ -25,26 +30,26 @@ upstreams:
           timeouts: 2
     targets:
       # Target = instancia real (host:puerto). El peso define el % de tráfico.
-      # CANARY-WEIGHTS (las dos líneas weight las reescribe scripts/set-canary.sh)
-      - target: orders-v1:5678
-        weight: 50
-      - target: orders-v2:5678
-        weight: 50
+      # Los comentarios canary:v1 / canary:v2 los usan scripts/set-canary.* para reescribir los pesos.
+      - target: host.docker.internal:8081 # canary:v1 (Spring Boot)
+        weight: 95
+      - target: host.docker.internal:8082 # canary:v2 (Quarkus)
+        weight: 5
 
 services:
   # Service = la API "lógica". Apunta al Upstream, no a un host fijo: así el canary es transparente.
-  - name: orders-api
-    host: orders-upstream
-    port: 5678
+  - name: cart-api
+    host: cart-upstream
+    port: 8080               # se ignora: cada Target trae su puerto
     protocol: http
     routes:
-      # Route = regla de entrada (path, método, header...). Esta recibe el tráfico normal.
-      - name: orders-route
-        paths:
-          - /orders
-        strip_path: true
+      # Route = regla de entrada. Solo se publican los paths de negocio; /health queda privado.
+      # strip_path false: el backend recibe el mismo path y el header Location de POST /carts sigue siendo válido.
+      - name: cart-route
+        paths: [/products, /carts, /version]
+        strip_path: false
         protocols: [http, https]   # explícito: en una prueba con 3.15 DB-less, sin esto respondió 426 (pide HTTPS)
-        methods: [GET]
+        methods: [GET, POST, PUT, DELETE]
     plugins:
       # Plugin = comportamiento añadido sin tocar el backend.
       - name: correlation-id          # cada request lleva un X-Request-ID trazable
@@ -59,17 +64,16 @@ services:
               - "X-Demo-Route:weighted"
 
   # Variante A/B: quien envíe el header X-Canary: always va directo a v2 (testers internos, QA).
-  - name: orders-api-v2-direct
-    host: orders-v2
-    port: 5678
+  - name: cart-api-v2-direct
+    host: host.docker.internal
+    port: 8082
     protocol: http
     routes:
-      - name: orders-route-canary-header
-        paths:
-          - /orders
-        strip_path: true
-        protocols: [http, https]   # explícito: en una prueba con 3.15 DB-less, sin esto respondió 426 (pide HTTPS)
-        methods: [GET]
+      - name: cart-route-canary-header
+        paths: [/products, /carts, /version]
+        strip_path: false
+        protocols: [http, https]
+        methods: [GET, POST, PUT, DELETE]
         headers:
           X-Canary:
             - always

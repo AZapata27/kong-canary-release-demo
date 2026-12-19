@@ -14,15 +14,15 @@ FILE="$(cd "$(dirname "$0")/.." && pwd)/kong/kong.yaml"
 # Reescribe el weight de la línea que sigue a cada target (sed portátil GNU/BSD).
 tmp=$(mktemp)
 awk -v v1="${V1}" -v v2="${V2}" '
-  /target: orders-v1:/ {print; getline; sub(/weight: [0-9]+/, "weight: " v1); print; next}
-  /target: orders-v2:/ {print; getline; sub(/weight: [0-9]+/, "weight: " v2); print; next}
+  /target: .*# canary:v1/ {print; getline; sub(/weight: [0-9]+/, "weight: " v1); print; next}
+  /target: .*# canary:v2/ {print; getline; sub(/weight: [0-9]+/, "weight: " v2); print; next}
   {print}' "${FILE}" > "${tmp}" && mv "${tmp}" "${FILE}"
 
-echo "Pesos: orders-v1=${V1}  orders-v2=${V2}"
+echo "Pesos: v1 (Spring Boot)=${V1}  v2 (Quarkus)=${V2}"
 git --no-pager diff --stat -- "${FILE}" || true
 
 if [[ "${2:-}" == "--push" ]]; then
   git add "${FILE}"
-  git commit -m "canary: orders-v2 al ${PCT}%"
+  git commit -m "canary: cart v2 (Quarkus) al ${PCT}%"
   git push
 fi

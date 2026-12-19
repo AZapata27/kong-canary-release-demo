@@ -1,6 +1,6 @@
 # PoC: Canary release con Kong Konnect + decK + GitHub Actions
 
-Demo replicable para webinars y preventa: una API (`/orders`) con dos versiones del backend detrás de Kong. Se mueve el tráfico de v1 a v2 por etapas (**95/5 → 50/50 → 0/100**) cambiando un archivo en Git. GitHub Actions aplica el cambio en Konnect con decK, y el data plane local empieza a repartir el tráfico de inmediato. Todo es código: nada se crea a mano en la UI.
+Demo replicable para webinars y preventa: una **migración real de Spring Boot a Quarkus** detrás de Kong. El backend es [cart-service](https://github.com/AZapata27/cart-service): v1 en Spring Boot y v2 en Quarkus, con el mismo contrato HTTP y la **misma base Postgres**. Se mueve el tráfico de v1 a v2 por etapas (**95/5 → 50/50 → 0/100**) cambiando un archivo en Git. GitHub Actions aplica el cambio en Konnect con decK, y el data plane local empieza a repartir el tráfico de inmediato. Todo es código: nada se crea a mano en la UI.
 
 ```mermaid
 flowchart LR
@@ -8,8 +8,10 @@ flowchart LR
   gha -->|API Konnect| cp[Control plane<br/>Konnect]
   cp -->|config por mTLS| dp[Data plane Kong<br/>Docker local :8000]
   client[traffic.sh / Insomnia] --> dp
-  dp -->|peso 95| v1[orders-v1]
-  dp -->|peso 5| v2[orders-v2]
+  dp -->|peso 95| v1[cart v1<br/>Spring Boot :8081]
+  dp -->|peso 5| v2[cart v2<br/>Quarkus :8082]
+  v1 --> db[(Postgres compartido)]
+  v2 --> db
   dp -. telemetría .-> cp
 ```
 
@@ -21,9 +23,9 @@ flowchart LR
 | **Data plane (DP)** | El Kong que recibe el tráfico real. | Corre en tu Docker. No tiene base de datos: descarga la config del CP. |
 | **Modo híbrido** | CP en la nube + DP en tu infraestructura, unidos por mTLS. | El tráfico y los datos del cliente nunca pasan por Konnect; solo config y métricas. Es el argumento de venta para clientes regulados. |
 | **Certificado del DP (pinned cert)** | Par cert/llave que el DP presenta al CP. | Sin él el CP rechaza el DP. La llave queda en `certs/` y nunca va a Git. |
-| **Service** | La API lógica (`orders-api`). | Apunta al Upstream, no a un host fijo, así el canary es invisible para el cliente. |
-| **Route** | Regla de entrada (path, método, header). | `/orders` normal reparte por peso; `/orders` + `X-Canary: always` va directo a v2. |
-| **Upstream** | Balanceador virtual con health checks. | Es la pieza que hace el canary. |
+| **Service** | La API lógica (`cart-api`). | Apunta al Upstream, no a un host fijo, así el canary es invisible para el cliente. |
+| **Route** | Regla de entrada (path, método, header). | `/products`, `/carts` y `/version` reparten por peso; con `X-Canary: always` van directo a v2. `/health` no se publica. |
+| **Upstream** | Balanceador virtual con health checks. | Es la pieza que hace el canary. Revisa `/health/readiness` de cada versión y saca del reparto la que falle. |
 | **Target** | Una instancia real (`host:puerto`) con un `weight`. | Cambiar el peso es cambiar el % de tráfico. |
 | **Plugin** | Comportamiento añadido sin tocar el backend. | `correlation-id` (trazabilidad) y `response-transformer` (marca qué ruta respondió). |
 | **decK** | CLI declarativa: compara un YAML con Kong y aplica las diferencias. | Permite GitOps: PR = diff, merge = sync. |
@@ -81,16 +83,30 @@ KONNECT_TP_ENDPOINT=xxxxxxxx.us.tp.konghq.com
 
 `certs/` y `.env` están en `.gitignore`. Alternativa sin Terraform (bash + curl + jq + openssl): `scripts/bootstrap-konnect.sh`.
 
-### 3. Levantar el data plane y los backends
+### 3. Levantar los backends (cart-service v1 + v2 + Postgres)
+
+Los backends viven en su propio repo y se levantan con su docker compose (puertos 8081, 8082 y 5432). Sigue su README; en resumen, con la rama de v2 (Quarkus):
 
 ```powershell
+cd $HOME\dev\cart-service
+docker compose up -d                # postgres + cart-v1 (:8081) + cart-v2 (:8082)
+curl.exe -i http://localhost:8081/version   # X-Service-Runtime: spring-boot/...
+curl.exe -i http://localhost:8082/version   # X-Service-Runtime: quarkus/...
+```
+
+El data plane llega a ellos por `host.docker.internal:8081` y `:8082`: los dos compose quedan independientes.
+
+### 4. Levantar el data plane
+
+```powershell
+cd $HOME\dev\kong-poc-canary-konnect
 docker compose up -d
 docker compose ps        # kong-dp debe quedar healthy
 ```
 
 En Konnect > Gateway manager > `poc-canary` > Data plane nodes debe aparecer el nodo conectado.
 
-### 4. Configurar GitHub Actions (una sola vez)
+### 5. Configurar GitHub Actions (una sola vez)
 
 En el repo: **Settings > Secrets and variables > Actions**
 
@@ -99,13 +115,17 @@ En el repo: **Settings > Secrets and variables > Actions**
 
 Haz el primer sync con **Actions > canary-release > Run workflow**. A partir de ahí la configuración entra al CP y el DP la recibe en segundos.
 
-### 5. La demo
+### 6. La demo
 
 Terminal 1, tráfico en vivo:
 
 ```powershell
 .\scripts\traffic.ps1 -Loop            # bash: LOOP=1 ./scripts/traffic.sh 100
 ```
+
+Cuenta las respuestas por el header `X-Service-Runtime` que devuelve cart-service (`spring-boot/...` = v1, `quarkus/...` = v2). Por defecto llama a `/version`; con `-Url http://localhost:8000/products` usa un endpoint de negocio.
+
+Lo que hace de esta demo una migración de verdad: crea un carrito (`POST /carts`) y consúltalo varias veces. Unas respuestas vienen de Spring y otras de Quarkus, y el carrito es el mismo porque las dos versiones comparten la base.
 
 Terminal 2, mover el canary con GitOps:
 
@@ -125,17 +145,18 @@ Variante A/B por header (testers internos siempre en v2):
 .\scripts\traffic.ps1 -Requests 30 -Header "X-Canary: always"   # bash: HEADER="X-Canary: always" ./scripts/traffic.sh 30
 ```
 
-Observabilidad: Konnect > Analytics, filtrando por el control plane `poc-canary` y el service `orders-api`.
+Observabilidad: Konnect > Analytics, filtrando por el control plane `poc-canary` y el service `cart-api`.
 
-### 6. Insomnia
+### 7. Insomnia
 
-- **Import rápido:** Insomnia > Import > `insomnia/canary-collection.yaml` (colección y entorno) u `openapi/orders-api.yaml` (spec).
+- **Import rápido:** Insomnia > Import > `insomnia/canary-collection.yaml` (colección y entorno) u `openapi/cart-api.yaml` (contrato de cart-service, copia de su `api/openapi.yaml`).
 - **Git Sync:** desde Insomnia 12.6 cada proyecto Git Sync es un repositorio Git completo. Si quieres usarlo, conviene un repo propio para el proyecto de Insomnia, no este.
 
-### 7. Limpieza
+### 8. Limpieza
 
 ```powershell
-docker compose down
+docker compose down                                   # data plane
+cd $HOME\dev\cart-service; docker compose down      # backends (agrega -v para borrar la base)
 ```
 
 El control plane se borra desde konnect-iac-poc (`terraform destroy` o quitándolo de `control_planes`).
@@ -146,13 +167,13 @@ Si solo quieres vaciar la configuración sin borrar el CP: `deck gateway reset -
 
 ```
 kong/kong.yaml                 # estado deseado de Kong (fuente de verdad)
-docker-compose.yml             # capa 2: data plane híbrido + orders-v1 + orders-v2
+docker-compose.yml             # capa 2: data plane híbrido (los backends van en el repo cart-service)
 scripts/set-canary.ps1|.sh     # cambia pesos (y opcionalmente push)
 scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
 scripts/new-dp-cert.ps1        # llave + certificado del DP (openssl en Docker)
 scripts/bootstrap-konnect.sh   # alternativa bash a konnect-iac-poc
 .github/workflows/canary-release.yml   # PR: validate + diff | main: sync
-insomnia/  openapi/            # pruebas visuales
+insomnia/  openapi/            # pruebas visuales y contrato de cart-service
 ```
 
 ## Seguridad
@@ -165,5 +186,7 @@ insomnia/  openapi/            # pruebas visuales
 
 - Plugin **Canary Release** (Enterprise): canary por porcentaje, por grupo de consumers o por tiempo, sin tocar pesos. Verificar que el plan de Konnect lo incluya.
 - Rollback automático: un job que lea las métricas de errores de v2 y vuelva a `set-canary.sh 0`.
+- Afinidad por cliente: `algorithm: consistent-hashing` con `hash_on: header` (por ejemplo `X-Customer-Id`) para que cada cliente se quede en una versión durante el canary.
+- Publicar las imágenes de cart-service en un registry (GHCR) para no tener que construirlas localmente.
 
 > Revisa y valida esta PoC antes de presentarla a un cliente.

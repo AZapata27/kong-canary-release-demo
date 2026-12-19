@@ -14,7 +14,7 @@ collection:
       sortKey: -1766112000000
     children:
       - name: 1. Tráfico normal (reparto por peso)
-        url: "{{ _.proxy_url }}/orders"
+        url: "{{ _.proxy_url }}/version"
         method: GET
         meta:
           id: req_kongpoccanary0001
@@ -22,7 +22,7 @@ collection:
           modified: 1766112000000
           isPrivate: false
           sortKey: -1766112000003
-          description: Envíalo varias veces; la proporción v1/v2 sigue los pesos de kong.yaml.
+          description: Envíalo varias veces y mira el header X-Service-Runtime (spring-boot = v1, quarkus = v2); la proporción sigue los pesos de kong.yaml.
         settings:
           renderRequestBody: true
           encodeUrl: true
@@ -32,7 +32,7 @@ collection:
             store: true
           rebuildPath: true
       - name: 2. A/B por header (siempre v2)
-        url: "{{ _.proxy_url }}/orders"
+        url: "{{ _.proxy_url }}/version"
         method: GET
         headers:
           - name: X-Canary
@@ -43,7 +43,7 @@ collection:
           modified: 1766112000000
           isPrivate: false
           sortKey: -1766112000002
-          description: Kong elige la Route con condición de header y va directo a orders-v2.
+          description: Kong elige la Route con condición de header y va directo a cart v2 (Quarkus).
         settings:
           renderRequestBody: true
           encodeUrl: true
@@ -62,6 +62,48 @@ collection:
           isPrivate: false
           sortKey: -1766112000001
           description: Status API del data plane (puerto 8100).
+        settings:
+          renderRequestBody: true
+          encodeUrl: true
+          followRedirects: global
+          cookies:
+            send: true
+            store: true
+          rebuildPath: true
+      - name: 4. Catálogo (pasa por el canary)
+        url: "{{ _.proxy_url }}/products"
+        method: GET
+        meta:
+          id: req_kongpoccanary0004
+          created: 1766112000000
+          modified: 1766112000000
+          isPrivate: false
+          sortKey: -1766112000000
+          description: Las dos versiones leen la misma base Postgres, así que el stock es el mismo sin importar cuál responda.
+        settings:
+          renderRequestBody: true
+          encodeUrl: true
+          followRedirects: global
+          cookies:
+            send: true
+            store: true
+          rebuildPath: true
+      - name: 5. Crear carrito
+        url: "{{ _.proxy_url }}/carts"
+        method: POST
+        body:
+          mimeType: application/json
+          text: '{"customerId": "demo-webinar"}'
+        headers:
+          - name: Content-Type
+            value: application/json
+        meta:
+          id: req_kongpoccanary0005
+          created: 1766112000000
+          modified: 1766112000000
+          isPrivate: false
+          sortKey: -1766111999999
+          description: Crea el carrito y consúltalo varias veces con GET /carts/{id}; responde igual desde v1 o v2 porque comparten la base.
         settings:
           renderRequestBody: true
           encodeUrl: true

@@ -1,4 +1,5 @@
-# Data plane híbrido de Kong + dos versiones del backend, todo en Docker local.
+# Data plane híbrido de Kong en Docker local. Los backends (cart-service v1 y v2 + Postgres)
+# se levantan aparte con el docker compose del repo cart-service.
 # El data plane NO guarda configuración propia: la recibe del control plane de Konnect.
 name: kong-canary-poc
 
@@ -27,21 +28,12 @@ services:
     ports:
       - "8000:8000"   # proxy: aquí llega el tráfico de los clientes
       - "8100:8100"   # status API: salud del data plane
-    depends_on:
-      - orders-v1
-      - orders-v2
+    extra_hosts:
+      # Los backends (cart-service v1 :8081 y v2 :8082) corren con su propio docker compose.
+      # Docker Desktop ya resuelve host.docker.internal; en Linux esta línea lo habilita.
+      - "host.docker.internal:host-gateway"
     healthcheck:
       test: ["CMD", "kong", "health"]
       interval: 10s
       timeout: 5s
       retries: 5
-
-  orders-v1:
-    image: hashicorp/http-echo:1.0
-    container_name: orders-v1
-    command: ['-listen=:5678', '-text={"service":"orders","version":"v1","color":"blue"}']
-
-  orders-v2:
-    image: hashicorp/http-echo:1.0
-    container_name: orders-v2
-    command: ['-listen=:5678', '-text={"service":"orders","version":"v2","color":"green"}']

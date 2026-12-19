@@ -1,0 +1,348 @@
+openapi: 3.1.0
+info:
+  title: Cart Service API
+  description: "Shopping cart: catalog, cart lines, coupons, totals and checkout.\
+    \ v1 (Spring Boot) and v2 (Quarkus) must honour this same contract."
+  version: "1.0"
+servers:
+- url: /
+  description: Same host (direct or behind the gateway)
+paths:
+  /carts/{cartId}/items/{sku}:
+    put:
+      tags:
+      - Carts
+      summary: Set the quantity of a product in the cart
+      operationId: changeQuantity
+      parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: sku
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeQuantity"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CartView"
+    delete:
+      tags:
+      - Carts
+      summary: Remove a product from the cart
+      operationId: removeItem
+      parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: sku
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CartView"
+  /carts/{cartId}/coupon:
+    put:
+      tags:
+      - Carts
+      summary: "Apply a coupon (SAVE10, FLAT5, FREESHIP)"
+      operationId: applyCoupon
+      parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApplyCoupon"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CartView"
+    delete:
+      tags:
+      - Carts
+      summary: Remove the coupon
+      operationId: removeCoupon
+      parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CartView"
+  /carts:
+    post:
+      tags:
+      - Carts
+      summary: Create an empty cart for a customer
+      operationId: create
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCart"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CartView"
+  /carts/{cartId}/items:
+    post:
+      tags:
+      - Carts
+      summary: "Add a product, or add more units if it is already in the cart"
+      operationId: addItem
+      parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddItem"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CartView"
+  /carts/{cartId}/checkout:
+    post:
+      tags:
+      - Carts
+      summary: Reserve stock and close the cart
+      operationId: checkout
+      parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CartView"
+  /version:
+    get:
+      tags:
+      - Service
+      summary: Which implementation answered (useful to watch a canary split)
+      operationId: version
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/VersionInfo"
+  /products:
+    get:
+      tags:
+      - Products
+      summary: List the catalog with current stock
+      operationId: list
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProductView"
+  /carts/{cartId}:
+    get:
+      tags:
+      - Carts
+      summary: Get a cart with its totals
+      operationId: get
+      parameters:
+      - name: cartId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CartView"
+components:
+  schemas:
+    ChangeQuantity:
+      type: object
+      properties:
+        quantity:
+          type: integer
+          format: int32
+          maximum: 1000
+          minimum: 1
+    CartTotals:
+      type: object
+      properties:
+        subtotal:
+          type: number
+        discount:
+          type: number
+        shipping:
+          type: number
+        tax:
+          type: number
+        total:
+          type: number
+        currency:
+          type: string
+        couponApplied:
+          type: boolean
+    CartView:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+        status:
+          type: string
+          enum:
+          - OPEN
+          - CHECKED_OUT
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Item"
+        couponCode:
+          type: string
+        totals:
+          $ref: "#/components/schemas/CartTotals"
+        orderId:
+          type: string
+          format: uuid
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    Item:
+      type: object
+      properties:
+        sku:
+          type: string
+        name:
+          type: string
+        unitPrice:
+          type: number
+        quantity:
+          type: integer
+          format: int32
+        lineTotal:
+          type: number
+    ApplyCoupon:
+      type: object
+      properties:
+        code:
+          type: string
+          maxLength: 32
+          minLength: 0
+      required:
+      - code
+    CreateCart:
+      type: object
+      properties:
+        customerId:
+          type: string
+          maxLength: 64
+          minLength: 0
+      required:
+      - customerId
+    AddItem:
+      type: object
+      properties:
+        sku:
+          type: string
+          minLength: 1
+        quantity:
+          type: integer
+          format: int32
+          maximum: 1000
+          minimum: 1
+      required:
+      - sku
+    VersionInfo:
+      type: object
+      properties:
+        service:
+          type: string
+        version:
+          type: string
+        runtime:
+          type: string
+        javaVersion:
+          type: string
+    ProductView:
+      type: object
+      properties:
+        sku:
+          type: string
+        name:
+          type: string
+        unitPrice:
+          type: number
+        stock:
+          type: integer
+          format: int32

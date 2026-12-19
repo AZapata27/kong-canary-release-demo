@@ -19,15 +19,16 @@ $file = Join-Path (Split-Path -Parent $PSScriptRoot) "kong\kong.yaml"
 # Lee y escribe en UTF-8 sin BOM (Windows PowerShell 5.1 usa ANSI por defecto y decK espera UTF-8).
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $text = [System.IO.File]::ReadAllText($file, $utf8)
-$text = [regex]::Replace($text, '(target: orders-v1:\d+\r?\n\s*weight: )\d+', "`${1}$v1")
-$text = [regex]::Replace($text, '(target: orders-v2:\d+\r?\n\s*weight: )\d+', "`${1}$v2")
+# Los Targets se identifican por el comentario "# canary:v1" / "# canary:v2" de su linea.
+$text = [regex]::Replace($text, '(target: [^\r\n]*# canary:v1[^\r\n]*\r?\n\s*weight: )\d+', "`${1}$v1")
+$text = [regex]::Replace($text, '(target: [^\r\n]*# canary:v2[^\r\n]*\r?\n\s*weight: )\d+', "`${1}$v2")
 [System.IO.File]::WriteAllText($file, $text, $utf8)
 
-Write-Host "Pesos: orders-v1=$v1  orders-v2=$v2"
+Write-Host "Pesos: v1 (Spring Boot)=$v1  v2 (Quarkus)=$v2"
 git --no-pager diff --stat -- $file
 
 if ($Push) {
   git add $file
-  git commit -m "canary: orders-v2 al $Percent%"
+  git commit -m "canary: cart v2 (Quarkus) al $Percent%"
   git push
 }
