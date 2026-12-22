@@ -2,7 +2,7 @@
 .SYNOPSIS
   Genera la llave privada y el certificado del data plane en certs\ (tls.key / tls.crt).
   Usa openssl dentro de un contenedor Docker: no hace falta instalar openssl ni WSL.
-  La llave NO sale de tu equipo. Solo el certificado publico (tls.crt) va al repo konnect-iac-poc.
+  La llave NO sale de tu equipo. Solo el certificado publico (tls.crt) va al repo kong-konnect-iac.
 .EXAMPLE
   .\scripts\new-dp-cert.ps1            # no sobrescribe si ya existe
   .\scripts\new-dp-cert.ps1 -Force     # rota el certificado (hay que pinear el nuevo)
@@ -29,5 +29,5 @@ if ((Test-Path $crt) -and -not $Force) {
 }
 
 Write-Host ""
-Write-Host "Siguiente paso: copia el contenido de certs\tls.crt a konnect-iac-poc/terraform/certs/poc-canary.crt (PR)."
+Write-Host "Siguiente paso: copia el contenido de certs\tls.crt a kong-konnect-iac/terraform/certs/poc-canary.crt (PR)."
 Get-Content $crt

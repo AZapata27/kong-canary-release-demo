@@ -34,7 +34,7 @@
         "type": "chart",
         "layout": { "position": { "col": 0, "row": 1 }, "size": { "cols": 6, "rows": 2 } },
         "definition": {
-          "chart": { "type": "timeseries_line", "chart_title": "Tráfico por ruta: pesos (cart-route) vs header A/B vs plugin canary" },
+          "chart": { "type": "timeseries_line", "chart_title": "Tráfico por ruta" },
           "query": { "datasource": "api_usage", "metrics": ["request_count"], "dimensions": ["route", "time"], "granularity": "minutely", "time_range": { "type": "relative", "time_range": "1h" } }
         }
       },

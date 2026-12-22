@@ -1,5 +1,5 @@
 # Data plane híbrido de Kong en Docker local. Los backends (cart-service v1 y v2 + Postgres)
-# se levantan aparte con el docker compose del repo cart-service.
+# se levantan aparte con el docker compose del repo kong-demo-cart-service.
 # El data plane NO guarda configuración propia: la recibe del control plane de Konnect.
 name: kong-canary-poc
 

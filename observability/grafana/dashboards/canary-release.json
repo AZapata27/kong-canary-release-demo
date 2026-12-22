@@ -71,28 +71,6 @@
           ]
         },
         "sort": 1
-      },
-      {
-        "name": "affinity_route",
-        "label": "Ruta para afinidad",
-        "type": "custom",
-        "query": "cart-route-canary-plugin,cart-route",
-        "current": {
-          "text": "cart-route-canary-plugin",
-          "value": "cart-route-canary-plugin"
-        },
-        "options": [
-          {
-            "text": "cart-route-canary-plugin",
-            "value": "cart-route-canary-plugin",
-            "selected": true
-          },
-          {
-            "text": "cart-route",
-            "value": "cart-route",
-            "selected": false
-          }
-        ]
       }
     ]
   },
@@ -132,7 +110,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Canary release con Kong** · v1 = Spring Boot (puerto 8081) · v2 = Quarkus (puerto 8082, vía Toxiproxy :18082) · misma base Postgres. El reparto se cuenta por la versión que **realmente respondió** (headers `X-Service-Runtime`/`X-Service-Version` en el access log OTLP de Kong), no por el peso configurado. Mueve el canary con `.\\scripts\\set-canary.ps1 50 -Push` (o un PR) y mira cómo cambian las curvas en ~10-20 s. Las franjas rojas marcan la demo de caos (`.\\scripts\\chaos.ps1`)."
+        "content": "**Canary release con Kong** · v1 = Spring Boot (puerto 8081) · v2 = Quarkus (puerto 8082, vía Toxiproxy :18082) · misma base Postgres. El reparto se cuenta por la versión que **realmente respondió** (headers `X-Service-Runtime`/`X-Service-Version` en el access log OTLP de Kong), no por el % configurado. Mueve el canary con `.\\demo.ps1 canary 50` y el merge del PR y mira cómo cambian las curvas en ~10-20 s. Las franjas rojas marcan la demo de caos (`.\\scripts\\chaos.ps1`)."
       }
     },
     {
@@ -275,7 +253,7 @@
     {
       "type": "stat",
       "title": "% de errores 5xx por versión",
-      "description": "Si v2 tiene más errores que v1, NO subas el %: haz rollback con set-canary.ps1 0.",
+      "description": "Si v2 tiene más errores que v1, NO subas el %: vuelve atrás con .\\demo.ps1 canary 0 y merge.",
       "id": 5,
       "gridPos": {
         "h": 5,
@@ -564,7 +542,7 @@
     {
       "type": "timeseries",
       "title": "Reparto por versión (% de requests)",
-      "description": "Apilado al 100 %. Con pesos 95/5 se ve una franja delgada naranja; al pasar a 50/50 se parte en dos.",
+      "description": "Apilado al 100 %. Con el canary en 5 % se ve una franja delgada naranja; al pasar a 50 % se parte en dos.",
       "id": 9,
       "gridPos": {
         "h": 9,
@@ -666,8 +644,8 @@
     },
     {
       "type": "bargauge",
-      "title": "Reparto por variante de canary (últimos 5 min)",
-      "description": "Cada Route es una variante: cart-route = pesos del Upstream; cart-route-canary-header = X-Canary: always (100 % v2); cart-route-canary-plugin = plugin canary (% de usuarios).",
+      "title": "Reparto v1 / v2 (últimos 5 min)",
+      "description": "El plugin canary reparte usuarios: el % de requests se acerca al configurado sin ser exacto.",
       "id": 10,
       "gridPos": {
         "h": 9,
@@ -1245,7 +1223,7 @@
     {
       "type": "stat",
       "title": "Usuarios que vieron v1 Y v2",
-      "description": "Con el plugin canary (hash por X-User-Id) debe ser 0. En la ruta por pesos (cart-route) casi todos se mezclan: es la diferencia clave entre las dos variantes. Si subes el % en medio del rango, los usuarios que pasan a v2 cuentan una vez.",
+      "description": "El plugin canary (hash por X-User-Id) deja a cada usuario en una versión: debe ser 0. Cuentan una vez los usuarios que pasan a v2 al subir el % y los que v1 atiende mientras v2 está caída.",
       "id": 17,
       "gridPos": {
         "h": 6,
@@ -1263,7 +1241,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "count(count by (canary_user) (sum by (canary_user, canary_runtime) (count_over_time({service_name=\"kong-dp\"} | log_type=\"access\" | kong_route_name=\"$affinity_route\" | canary_user!=\"\" | canary_runtime!=\"\" [$__range]))) > 1)",
+          "expr": "count(count by (canary_user) (sum by (canary_user, canary_runtime) (count_over_time({service_name=\"kong-dp\"} | log_type=\"access\" | kong_route_name=\"cart-route\" | canary_user!=\"\" | canary_runtime!=\"\" [$__range]))) > 1)",
           "legendFormat": "",
           "refId": "A",
           "queryType": "range"
@@ -1330,7 +1308,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "count by (canary_runtime) (sum by (canary_user, canary_runtime) (count_over_time({service_name=\"kong-dp\"} | log_type=\"access\" | kong_route_name=\"$affinity_route\" | canary_user!=\"\" | canary_runtime!=\"\" [$__range])))",
+          "expr": "count by (canary_runtime) (sum by (canary_user, canary_runtime) (count_over_time({service_name=\"kong-dp\"} | log_type=\"access\" | kong_route_name=\"cart-route\" | canary_user!=\"\" | canary_runtime!=\"\" [$__range])))",
           "legendFormat": "{{canary_runtime}}",
           "refId": "A",
           "queryType": "range"
@@ -1431,7 +1409,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "sum by (canary_user, canary_runtime) (count_over_time({service_name=\"kong-dp\"} | log_type=\"access\" | kong_route_name=\"$affinity_route\" | canary_user!=\"\" | canary_runtime!=\"\" [$__range]))",
+          "expr": "sum by (canary_user, canary_runtime) (count_over_time({service_name=\"kong-dp\"} | log_type=\"access\" | kong_route_name=\"cart-route\" | canary_user!=\"\" | canary_runtime!=\"\" [$__range]))",
           "legendFormat": "",
           "refId": "A",
           "queryType": "range"
@@ -1970,7 +1948,7 @@
     {
       "type": "stat",
       "title": "k6: % de usuarios que cayeron en v2",
-      "description": "Primera versión que vio cada usuario virtual. Con TARGET=plugin y percentage 20 debe acercarse a 20 % (con pocos usuarios varía). Con TARGET=weighted refleja el peso del Upstream.",
+      "description": "Primera versión que vio cada usuario virtual. Se acerca al percentage del plugin (con pocos usuarios varía).",
       "id": 28,
       "gridPos": {
         "h": 5,
@@ -2033,7 +2011,7 @@
     {
       "type": "stat",
       "title": "k6: cambios de versión de un mismo usuario",
-      "description": "Veces que un usuario que ya estaba en una versión recibió la otra. Con el plugin canary (sticky) debe ser 0; con pesos es normal que crezca.",
+      "description": "Veces que un usuario que ya estaba en una versión recibió la otra. El plugin es sticky: debe ser 0, salvo cambios de % o fallback.",
       "id": 29,
       "gridPos": {
         "h": 5,

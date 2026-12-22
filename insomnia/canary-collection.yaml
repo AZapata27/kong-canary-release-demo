@@ -13,16 +13,19 @@ collection:
       modified: 1766112000000
       sortKey: -1766112000000
     children:
-      - name: 1. Tráfico normal (reparto por peso)
+      - name: 1. Usuario que se queda en v1
         url: "{{ _.proxy_url }}/version"
         method: GET
+        headers:
+          - name: X-User-Id
+            value: "cli-69"
         meta:
           id: req_kongpoccanary0001
           created: 1766112000000
           modified: 1766112000000
           isPrivate: false
           sortKey: -1766112000003
-          description: Envíalo varias veces y mira el header X-Service-Runtime (spring-boot = v1, quarkus = v2); la proporción sigue los pesos de kong.yaml.
+          description: Envíalo varias veces y mira el header X-Service-Runtime; siempre dice spring-boot (v1), porque el plugin canary reparte por X-User-Id. Este usuario pasa a v2 solo al 100 %.
         settings:
           renderRequestBody: true
           encodeUrl: true
@@ -31,19 +34,19 @@ collection:
             send: true
             store: true
           rebuildPath: true
-      - name: 2. A/B por header (siempre v2)
+      - name: 2. Usuario que ya está en v2
         url: "{{ _.proxy_url }}/version"
         method: GET
         headers:
-          - name: X-Canary
-            value: always
+          - name: X-User-Id
+            value: "cli-86"
         meta:
           id: req_kongpoccanary0002
           created: 1766112000000
           modified: 1766112000000
           isPrivate: false
           sortKey: -1766112000002
-          description: Kong elige la Route con condición de header y va directo a cart v2 (Quarkus).
+          description: El mismo request con otro X-User-Id. Este usuario es de los primeros del canary y recibe quarkus (v2) desde el 5 %.
         settings:
           renderRequestBody: true
           encodeUrl: true
