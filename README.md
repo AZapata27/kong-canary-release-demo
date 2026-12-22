@@ -4,16 +4,54 @@ Demo replicable para webinars y preventa: una **migración real de Spring Boot a
 
 ```mermaid
 flowchart LR
-  dev[Dev: set-canary.sh + git push] --> gha[GitHub Actions<br/>deck gateway sync]
+  dev[demo.ps1 canary 50<br/>+ merge del PR] --> gha[GitHub Actions<br/>deck gateway sync]
   gha -->|API Konnect| cp[Control plane<br/>Konnect]
   cp -->|config por mTLS| dp[Data plane Kong<br/>Docker local :8000]
-  client[traffic.sh / Insomnia] --> dp
+  client[k6 / Insomnia] --> dp
   dp -->|peso 95| v1[cart v1<br/>Spring Boot :8081]
   dp -->|peso 5| v2[cart v2<br/>Quarkus :8082]
   v1 --> db[(Postgres compartido)]
   v2 --> db
   dp -. telemetría .-> cp
 ```
+
+## Demo en vivo
+
+Todo sale de un solo script, `demo.ps1`, y siempre desde esta carpeta. No hay que entrar a cart-service, ni tener un worktree de v1, ni recordar perfiles de docker compose.
+
+**Antes, sin público**
+
+```powershell
+.\demo.ps1 preparar     # la primera vez, o cuando cambie el código: construye v1 y v2 y descarga imágenes
+.\demo.ps1 subir        # levanta todo, deja carga corriendo, verifica y abre Grafana y GitHub
+```
+
+`subir` termina con un semáforo. Si algo sale en rojo dice qué es y se detiene. `.\demo.ps1 estado` lo repite cuando quieras.
+
+**En vivo**: Grafana y GitHub en el navegador, una terminal al lado.
+
+| Acto | Haces | Se ve | Mensaje |
+|---|---|---|---|
+| Inicio | Nada: Grafana ya está en pantalla | v2 en 5 %, tráfico parejo, 0 % de errores | Dos versiones en producción y el cliente no lo sabe |
+| 1. Avanzar | `.\demo.ps1 canary 50`, luego **Create pull request**, ver el diff y **Merge** | Actions aplica con decK y la mitad del gráfico pasa a naranja | Cambiar de versión es un pull request, no un despliegue a medianoche |
+| 2. Romper | `.\demo.ps1 romper` | v2 pasa a FUERA, el gráfico queda azul y los errores siguen en 0 % | Kong la sacó del reparto y nadie tocó nada |
+| | `.\demo.ps1 recuperar` | v2 vuelve a SANA y recupera su mitad | Volver tampoco necesitó a nadie |
+| 3. Terminar | `.\demo.ps1 canary 100` y **Merge** | Todo naranja; v1 queda EN PAUSA (sin tráfico, no caída) | La migración terminó. Devolverse es el mismo camino: otro pull request |
+
+**Después**
+
+```powershell
+.\demo.ps1 canary 5     # y Merge: deja listo el punto de partida
+.\demo.ps1 bajar
+```
+
+Detalles que conviene saber:
+
+- **Tiempos.** Entre el merge y el cambio en Grafana hay una espera, casi toda de GitHub Actions. Es el momento de abrir la pestaña Actions y explicar decK.
+- **El check del PR.** Puedes mergear sin esperarlo, pero su resumen muestra qué pesos cambian en Konnect.
+- **No rompas v2 al 100 %.** Ahí no queda otra versión que atienda; `romper` se niega y lo explica.
+- **`canary` no toca tu trabajo.** Crea la rama desde `origin/main` en una carpeta temporal, sin importar en qué rama estés ni qué tengas sin commit.
+- **Extras si preguntan:** ruta por header, plugin Canary con afinidad por usuario (sección 6), trazas (sección 7), pruebas de carga (sección 8) y otros tipos de fallo (sección 9). El botón "Dashboard completo" de Grafana lleva al detalle.
 
 ## Conceptos de Kong que usa esta PoC
 
@@ -52,9 +90,9 @@ Así nada se hace por clics y todo corre nativo en **Windows (PowerShell)**, Lin
 - Opcional: [decK](https://developer.konghq.com/deck/) local para probar `deck gateway diff` antes de hacer push, e Insomnia para probar visualmente.
 - Windows, una sola vez, para permitir scripts locales: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
-## Paso a paso
+## Instalación (una sola vez)
 
-Los comandos están en PowerShell. En Linux/macOS/WSL usa el equivalente bash indicado.
+Los pasos 1, 2 y 5 se hacen una vez. Los pasos 3 y 4 los hace `.\demo.ps1 subir`; quedan aquí por si necesitas levantar una pieza a mano. Los comandos están en PowerShell. En Linux/macOS/WSL usa el equivalente bash indicado.
 
 ### 1. Clonar (una sola vez)
 
@@ -86,18 +124,15 @@ KONNECT_TP_ENDPOINT=xxxxxxxx.us.tp.konghq.com
 
 `certs/` y `.env` están en `.gitignore`. Alternativa sin Terraform (bash + curl + jq + openssl): `scripts/bootstrap-konnect.sh`.
 
-### 3. Levantar los backends (cart-service v1 + v2 + Postgres)
-
-Los backends viven en su propio repo y se levantan con su docker compose (puertos 8081, 8082 y 5432). Sigue su README; en resumen, con la rama de v2 (Quarkus):
+### 3. Backends (cart-service v1 + v2 + Postgres)
 
 ```powershell
-cd $HOME\dev\cart-service
-docker compose up -d                # postgres + cart-v1 (:8081) + cart-v2 (:8082)
-curl.exe -i http://localhost:8081/version   # X-Service-Runtime: spring-boot/...
-curl.exe -i http://localhost:8082/version   # X-Service-Runtime: quarkus/...
+.\demo.ps1 preparar
 ```
 
-El data plane llega a ellos por `host.docker.internal:8081` y `:8082`: los dos compose quedan independientes.
+Clona cart-service en la carpeta de al lado si no existe, y construye las dos imágenes directamente desde sus ramas: v1 desde `release/v1` y v2 desde `main`. No usa ninguna carpeta `cart-service-v1`; si la tienes de antes, ya no hace falta para la demo.
+
+A mano, los backends se levantan con el compose de cart-service (`docker compose up -d` en su carpeta, rama `main`). El data plane llega a ellos por `host.docker.internal:8081` y `:8082`: los dos compose quedan independientes.
 
 ### 4. Levantar el data plane
 
@@ -118,7 +153,9 @@ En el repo: **Settings > Secrets and variables > Actions**
 
 Haz el primer sync con **Actions > canary-release > Run workflow**. A partir de ahí la configuración entra al CP y el DP la recibe en segundos.
 
-### 6. La demo
+### 6. Variantes y extras
+
+Para la demo principal usa la sección **Demo en vivo**. Aquí están las piezas sueltas.
 
 Terminal 1, tráfico en vivo:
 
@@ -202,8 +239,6 @@ Los plugins `prometheus` y `opentelemetry` se aplican como todo lo demás: está
 | Salud de cada Target | ¿El health check sacó a v2 del reparto? | plugin prometheus (`kong_upstream_target_health`) |
 | Afinidad | ¿El plugin canary deja a cada usuario siempre en la misma versión? Compara con `cart-route`, donde se mezclan | Loki (`X-User-Id` del access log) |
 | Access logs y trazas | ¿Qué pasó en una request concreta? Del log saltas a la traza | Loki y Tempo |
-
-Guion sugerido: con el loop corriendo, mergea un PR que pase los pesos de 95/5 a 50/50 y en 10-20 s la franja naranja del reparto crece a la mitad. Luego `docker stop cart-v2`: el panel de salud marca v2 unhealthy y el reparto vuelve solo a v1, sin errores para el cliente.
 
 **Conceptos de observabilidad que usa:**
 
@@ -446,6 +481,7 @@ Si solo quieres vaciar la configuración sin borrar el CP: `deck gateway reset -
 ```
 kong/kong.yaml                 # estado deseado de Kong (fuente de verdad)
 docker-compose.yml             # capa 2: data plane híbrido (los backends van en el repo cart-service)
+demo.ps1                       # la demo en vivo: un comando por paso
 scripts/set-canary.ps1|.sh     # cambia pesos (y opcionalmente push)
 scripts/traffic.ps1|.sh        # genera tráfico y muestra la distribución
 scripts/chaos.ps1              # demo de caos: rompe/recupera v2 vía Toxiproxy y anota en Grafana
@@ -473,7 +509,6 @@ insomnia/  openapi/            # pruebas visuales y contrato de cart-service
 ## Siguientes pasos posibles
 
 - Plugin **Canary Release**: probar `hash: allow` con `groups` (canary solo para un grupo ACL de testers) y la rampa automática `start`/`duration`/`steps`.
-- Rollback automático: una alerta de Grafana sobre "% de errores 5xx por versión" que dispare un workflow que haga `set-canary.sh 0`.
 - Afinidad por cliente: `algorithm: consistent-hashing` con `hash_on: header` (por ejemplo `X-Customer-Id`) para que cada cliente se quede en una versión durante el canary.
 - Publicar las imágenes de cart-service en un registry (GHCR) para no tener que construirlas localmente.
 

@@ -1,6 +1,7 @@
 # GitOps de la PoC canary: Git es la fuente de verdad y decK la aplica en Konnect.
 #   Pull request  -> valida el archivo y muestra el diff contra el control plane (no cambia nada)
-#   Push a main   -> deck gateway sync (aplica los nuevos pesos del canary)
+#   Push a main   -> valida y aplica con deck gateway sync, en un solo job: el diff ya se revisó en el PR
+#                    y arrancar otra máquina solo alarga la espera en vivo
 # Secret requerido: KONNECT_TOKEN (Settings > Secrets and variables > Actions).
 # Variables opcionales: KONNECT_CP_NAME (default poc-canary), KONNECT_REGION (default us).
 name: canary-release
@@ -30,6 +31,7 @@ env:
 
 jobs:
   validate-and-diff:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -53,7 +55,6 @@ jobs:
 
   sync:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: validate-and-diff
     runs-on: ubuntu-latest
     environment: konnect-demo   # opcional: agrega aprobación manual en Settings > Environments
     steps:
@@ -61,5 +62,7 @@ jobs:
       - uses: kong/setup-deck@v1
         with:
           deck-version: ${{ env.DECK_VERSION }}
+      - name: Validar sintaxis y esquema (offline)
+        run: deck file validate "$KONG_STATE"
       - name: Aplicar en Konnect
         run: deck gateway sync "$KONG_STATE"

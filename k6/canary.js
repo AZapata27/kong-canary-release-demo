@@ -4,7 +4,7 @@
 // negocio de cart-service: ver catálogo -> crear carrito -> agregar productos -> consultar carrito
 // -> (opcional) checkout. Entre pasos espera como una persona (think time).
 //
-// Elige el tipo de prueba con -e SCENARIO=smoke|load|stress|spike|soak (por defecto smoke).
+// Elige el tipo de prueba con -e SCENARIO=smoke|demo|load|stress|spike|soak (por defecto smoke).
 // Elige la variante del canary con -e TARGET:
 //   weighted (por defecto) -> /products, /carts...   pesos del Upstream (cart-route, p. ej. 95/5)
 //   plugin                 -> /plugin/products...    plugin canary: % de USUARIOS, sticky por X-User-Id
@@ -55,6 +55,12 @@ http.setResponseCallback(http.expectedStatuses({ min: 200, max: 299 }, 409, 422,
 const SCENARIOS = {
   // Smoke: ¿funciona todo? Pocos usuarios, poco tiempo. Córrelo siempre antes de una prueba grande.
   smoke: { executor: 'constant-vus', vus: 2, duration: DURATION || '30s' },
+  // Demo: carga plana de fondo para la demo en vivo (la lanza demo.ps1 subir). ~35 req/s desde el primer
+  // segundo y sin rampas: en Grafana solo se mueve lo que tú cambias (pesos o caos). Lejos del rate limit.
+  demo: {
+    executor: 'constant-arrival-rate', rate: 8, timeUnit: '1s',
+    preAllocatedVUs: 60, maxVUs: 150, duration: DURATION || '3h',
+  },
   // Load: carga normal esperada. ~10 iteraciones/s ≈ 50 req/s, por debajo del rate limit (80 req/s por IP).
   load: {
     executor: 'ramping-arrival-rate', startRate: 1, timeUnit: '1s',

@@ -1,0 +1,46 @@
+# demo.ps1 se corre en vivo desde Windows: aquí se prueba en Windows PowerShell 5.1, el que trae el sistema.
+name: scripts
+
+on:
+  pull_request:
+    paths: ["**.ps1", ".github/workflows/scripts.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-powershell:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Todos los scripts tienen sintaxis válida en 5.1
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          $malos = 0
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $errores = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errores)
+            $errores | ForEach-Object { Write-Host "$($_.Extent.File): $($_.Message)"; $malos++ }
+          }
+          if ($malos) { exit 1 }
+      - name: "demo.ps1 canary: la rama solo cambia los dos pesos"
+        run: |
+          # Un repo bare local hace de GitHub: no se empuja nada al repo real.
+          $remoto = Join-Path $env:RUNNER_TEMP "origen.git"
+          git init -q --bare $remoto
+          git remote set-url origin $remoto
+          git push -q origin HEAD:refs/heads/main
+          git config user.name ci; git config user.email ci@example.com
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\demo.ps1 canary 37 -NoAbrir
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $rama = git -C $remoto for-each-ref --format="%(refname:short)" refs/heads/canary
+          $cambios = git -C $remoto diff --numstat main $rama
+          Write-Host $cambios
+          if ("$cambios" -notmatch '^2\s+2\s+kong/kong\.yaml$') { Write-Host "Se esperaban solo 2 lineas cambiadas en kong.yaml"; exit 1 }
+          if (@(git worktree list).Count -ne 1) { Write-Host "Quedo un worktree temporal sin borrar"; exit 1 }
