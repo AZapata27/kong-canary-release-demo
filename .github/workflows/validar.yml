@@ -1,14 +1,42 @@
-# demo.ps1 se corre en vivo desde Windows: aquí se prueba en Windows PowerShell 5.1, el que trae el sistema.
-name: scripts
+# Revisa en el PR lo que no toca Konnect, para que un error aparezca aquí y no en vivo:
+#   configuracion       cada herramienta valida su propio archivo con la MISMA imagen que docker-compose.yml
+#   windows-powershell  demo.ps1 corre en Windows PowerShell 5.1, el que trae el sistema
+# No corre cuando solo cambia el % del canary (kong/**): de eso se encarga canary-release.yml.
+name: validar
 
 on:
   pull_request:
-    paths: ["**.ps1", ".github/workflows/scripts.yml"]
+    paths: ["observability/**", "k6/**", "chaos/**", "docker-compose.yml", "**.ps1", ".github/workflows/validar.yml"]
 
 permissions:
   contents: read
 
 jobs:
+  configuracion:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker compose (perfil observability)
+        env:
+          KONNECT_CP_ENDPOINT: example.us.cp.konghq.com
+          KONNECT_TP_ENDPOINT: example.us.tp.konghq.com
+        run: docker compose --profile observability config --quiet
+      - name: OTel Collector
+        run: docker run --rm -v "$PWD/observability:/o:ro" otel/opentelemetry-collector-contrib:0.167.0 validate --config=/o/otel-collector.yaml
+      - name: Prometheus
+        run: docker run --rm -v "$PWD/observability:/o:ro" --entrypoint promtool prom/prometheus:v3.17.0 check config /o/prometheus.yml
+      - name: Loki
+        run: docker run --rm -v "$PWD/observability:/o:ro" grafana/loki:3.7.11 -config.file=/o/loki.yaml -verify-config
+      - name: Tempo
+        run: docker run --rm -v "$PWD/observability:/o:ro" grafana/tempo:3.1.2 -config.file=/o/tempo.yaml -config.verify=true
+      - name: Script de k6 (sintaxis y opciones)
+        run: docker run --rm -v "$PWD/k6:/scripts:ro" grafana/k6:2.4.0 inspect /scripts/canary.js > /dev/null
+      - name: Dashboards de Grafana (JSON válido, uid y título)
+        run: |
+          for f in observability/grafana/dashboards/*.json; do
+            jq -e '.uid and .title and (.panels | length > 0)' "$f" > /dev/null && echo "ok $f"
+          done
+
   windows-powershell:
     runs-on: windows-latest
     timeout-minutes: 10

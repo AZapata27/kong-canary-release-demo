@@ -99,8 +99,7 @@ exporters:
   prometheus:
     endpoint: 0.0.0.0:8889             # Prometheus lo raspa (scrape)
   # Métricas de k6 SIN sufijos de unidad/tipo (k6_http_req_duration_bucket, k6_http_reqs...):
-  # son los nombres que espera el dashboard oficial de k6 para OpenTelemetry (repo grafana/k6,
-  # examples/docker-compose/opentelemetry), que allá usa add_metric_suffixes = false.
+  # son los nombres que usan los paneles de k6 en el dashboard completo del canary.
   prometheus/k6:
     endpoint: 0.0.0.0:8890
     translation_strategy: UnderscoreEscapingWithoutSuffixes

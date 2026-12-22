@@ -16,4 +16,4 @@ scrape_configs:
       - targets: ["otel-collector:8889"]
   - job_name: k6
     static_configs:
-      - targets: ["otel-collector:8890"]   # métricas de k6 (OTLP) con los nombres del dashboard oficial de k6
+      - targets: ["otel-collector:8890"]   # métricas de k6 (OTLP)

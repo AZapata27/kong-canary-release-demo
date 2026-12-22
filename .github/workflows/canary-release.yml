@@ -29,6 +29,10 @@ env:
   DECK_KONNECT_CONTROL_PLANE_NAME: ${{ vars.KONNECT_CP_NAME || 'poc-canary' }}
   DECK_KONNECT_ADDR: https://${{ vars.KONNECT_REGION || 'us' }}.api.konghq.com
 
+defaults:
+  run:
+    shell: bash # activa pipefail: si `deck gateway diff | tee` falla, el check sale en rojo
+
 jobs:
   validate-and-diff:
     if: github.event_name == 'pull_request'
