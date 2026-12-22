@@ -9,10 +9,10 @@
     .\demo.ps1 subir         Levanta todo, deja carga constante corriendo, verifica y abre el navegador.
 
   EN VIVO
-    .\demo.ps1 canary 50     Acto 1: crea la rama con v2 al 50 % y abre el pull request en GitHub.
-    .\demo.ps1 romper        Acto 2: tumba v2 y mide cuanto tarda Kong en sacarla del reparto.
-    .\demo.ps1 recuperar     Acto 2: v2 vuelve y Kong la reincorpora.
-    .\demo.ps1 canary 100    Acto 3: v2 recibe todo el trafico (mismo camino: un pull request).
+    .\demo.ps1 canary 50     Acto 1: crea la rama con la mitad de los usuarios en v2 y abre el pull request en GitHub.
+    .\demo.ps1 romper        Acto 2: tumba v2 y mide cuanto tarda Kong en mandar sus usuarios a v1.
+    .\demo.ps1 recuperar     Acto 2: v2 vuelve y sus usuarios regresan solos.
+    .\demo.ps1 canary 100    Acto 3: v2 atiende a todos (mismo camino: un pull request).
 
   EN CUALQUIER MOMENTO
     .\demo.ps1 estado        Semaforo: que esta bien y que falta.
@@ -25,7 +25,7 @@
   No abre el navegador: solo imprime las direcciones.
 
 .PARAMETER CartService
-  Carpeta del repo cart-service. Por defecto, la carpeta hermana de este repo.
+  Carpeta del repo kong-demo-cart-service. Por defecto, la carpeta hermana de este repo.
 #>
 param(
   [Parameter(Position = 0)][ValidateSet("ayuda", "preparar", "subir", "canary", "romper", "recuperar", "estado", "bajar")]
@@ -38,7 +38,12 @@ $ErrorActionPreference = "Stop"
 
 $Repo = $PSScriptRoot
 # No va como valor por defecto en param(): en Windows PowerShell 5.1 $PSScriptRoot llega vacio ahi.
-if (-not $CartService) { $CartService = Join-Path (Split-Path -Parent $Repo) "cart-service" }
+# "cart-service" es el nombre que tenia el repo: un clon viejo sigue sirviendo.
+if (-not $CartService) {
+  $CartService = Join-Path (Split-Path -Parent $Repo) "kong-demo-cart-service"
+  $viejo = Join-Path (Split-Path -Parent $Repo) "cart-service"
+  if (-not (Test-Path $CartService) -and (Test-Path $viejo)) { $CartService = $viejo }
+}
 $Grafana = "http://localhost:3000/d/canary-demo?kiosk"
 $ImagenV1 = "cart-service:1.1.0-spring"
 $ImagenV2 = "cart-service:2.0.0-quarkus"
@@ -60,7 +65,7 @@ function Invoke-Kong([string[]]$Arguments) {
   Invoke-Exe docker (@("compose", "--project-directory", $Repo, "--profile", "observability", "--profile", "loadtest") + $Arguments)
 }
 function Invoke-Cart([string[]]$Arguments) {
-  Invoke-Exe docker (@("compose", "--project-directory", $CartService, "-f", (Join-Path $CartService "docker-compose.yml")) + $Arguments)
+  Invoke-Exe docker (@("compose", "-p", "cart-service", "--project-directory", $CartService, "-f", (Join-Path $CartService "docker-compose.yml")) + $Arguments)
 }
 function Write-Titulo([string]$Texto) { Write-Host ""; Write-Host "== $Texto" -ForegroundColor Cyan }
 function Open-Url([string]$Url) {
@@ -83,25 +88,24 @@ function Test-Imagen([string]$Imagen) { Get-Exe docker @("image", "inspect", $Im
 function Test-Carga { [bool](Get-Exe docker @("ps", "-q", "--filter", "name=^$Carga$")) }
 
 # ---------- lo que Kong y Git dicen ----------
-# Salud de v2 en el Upstream del canary, segun el data plane: $true sana, $false fuera del reparto, $null sin dato.
-# Con peso 0 Kong no la chequea (healthchecks_off): cuenta como sana, porque no esta caida.
+# Salud de v2 segun el data plane: $true sana, $false fuera (el plugin manda a v1), $null sin dato.
 function Get-SaludV2 {
   $r = Get-Web "http://localhost:8100/metrics"
   if (-not $r) { return $null }
-  $lineas = @(("$($r.Content)" -split "`n") | Where-Object {
-    $_ -match '^kong_upstream_target_health\{' -and $_ -match 'upstream="cart-upstream"' -and $_ -match 'target="toxiproxy:18082"' -and $_ -match 'state="(healthy|healthchecks_off)"'
-  })
-  if ($lineas.Count -eq 0) { return $null }
-  [bool]($lineas | Where-Object { $_.Trim() -match ' 1$' })
+  $linea = ("$($r.Content)" -split "`n") | Where-Object {
+    $_ -match '^kong_upstream_target_health\{' -and $_ -match 'upstream="cart-v2-upstream"' -and $_ -match 'state="healthy"'
+  } | Select-Object -First 1
+  if (-not $linea) { return $null }
+  $linea.Trim() -match ' 1$'
 }
 function Test-ControlPlane {
   $r = Get-Web "http://localhost:8100/metrics"
   [bool]($r -and "$($r.Content)" -match '(?m)^kong_control_plane_connected(\{[^}]*\})? 1\s*$')
 }
 # % de v2 configurado en main. Es lo que el pipeline aplico (o esta aplicando) en Konnect.
-function Get-PesoGit {
+function Get-PorcentajeGit {
   $texto = (Get-Exe git @("-C", $Repo, "show", "origin/main:kong/kong.yaml")) -join "`n"
-  if ($texto -match 'target: [^\n]*# canary:v2[^\n]*\n\s*weight: (\d+)') { [int]$Matches[1] } else { $null }
+  if ($texto -match 'percentage: (\d+) # canary:v2') { [int]$Matches[1] } else { $null }
 }
 # % de v2 real: requests que respondio cada version en el ultimo minuto.
 function Get-RepartoReal {
@@ -140,8 +144,8 @@ function New-ImagenDesdeRama([string]$Rama, [string]$Imagen) {
 function Step-Preparar {
   Assert-Docker
   if (-not (Test-Path (Join-Path $CartService ".git"))) {
-    Write-Titulo "Clonar cart-service en $CartService"
-    Invoke-Exe git @("clone", ((Get-RepoWeb) -replace '[^/]+$', 'cart-service.git'), $CartService)
+    Write-Titulo "Clonar kong-demo-cart-service en $CartService"
+    Invoke-Exe git @("clone", ((Get-RepoWeb) -replace '[^/]+$', 'kong-demo-cart-service.git'), $CartService)
   }
   Write-Titulo "Traer lo ultimo de cart-service"
   Invoke-Exe git @("-C", $CartService, "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main", "+refs/heads/release/v1:refs/remotes/origin/release/v1")
@@ -163,12 +167,11 @@ function Step-Subir {
   $servicios = @(Get-Exe docker @("compose", "-f", (Join-Path $CartService "docker-compose.yml"), "config", "--services"))
   if ($servicios -notcontains "cart-v2") { throw "$CartService no esta en la rama main (su compose no tiene cart-v2). Corre:  git -C `"$CartService`" checkout main" }
   # Si v1 se levanto antes desde la carpeta cart-service-v1, los nombres de contenedor chocan.
-  $esperado = (Split-Path -Leaf $CartService).ToLower()
   foreach ($c in "cart-postgres", "cart-v1", "cart-v2") {
     $info = Get-Exe docker @("inspect", $c)
     if ($LASTEXITCODE -ne 0) { continue }
     $dueno = @(($info -join "`n") | ConvertFrom-Json)[0].Config.Labels.'com.docker.compose.project'
-    if ($dueno -ne $esperado) { throw "El contenedor $c es de otra carpeta ('$dueno'). Quitalo una vez y repite:  docker rm -f $c" }
+    if ($dueno -ne "cart-service") { throw "El contenedor $c es de otra carpeta ('$dueno'). Quitalo una vez y repite:  docker rm -f $c" }
   }
 
   Write-Titulo "1/4 Backends: Postgres, cart v1 (Spring Boot) y cart v2 (Quarkus)"
@@ -189,7 +192,7 @@ function Step-Subir {
     Get-Exe docker @("rm", "-f", $Carga) | Out-Null
     Invoke-Kong @("run", "-d", "--rm", "--name", $Carga, "k6", "run", "-e", "SCENARIO=demo", "-e", "CHAOS=true", "/scripts/canary.js")
   }
-  Wait-Que "Prometheus no ve trafico por version (docker logs $Carga)" 90 { (Get-RepartoReal) -gt 0 -or ((Get-PesoGit) -eq 0 -and $null -ne (Get-RepartoReal)) } | Out-Null
+  Wait-Que "Prometheus no ve trafico por version (docker logs $Carga)" 90 { (Get-RepartoReal) -gt 0 -or ((Get-PorcentajeGit) -eq 0 -and $null -ne (Get-RepartoReal)) } | Out-Null
   Wait-Que "Grafana no responde en :3000" 60 { Get-Web "http://localhost:3000/api/health" } | Out-Null
 
   Write-Titulo "4/4 Verificacion"
@@ -231,7 +234,7 @@ function Step-Estado {
   Get-Exe git @("-C", $Repo, "fetch", "-q", "origin", "main") | Out-Null
   $red = $LASTEXITCODE -eq 0
   Write-Punto $red "GitHub" "git fetch (red y credenciales)"
-  $git = Get-PesoGit
+  $git = Get-PorcentajeGit
   $real = Get-RepartoReal
   $cuadra = ($null -ne $git) -and ($null -ne $real) -and ([math]::Abs($git - $real) -le 10)
   Write-Punto $cuadra "% en v2" "main dice $git %, el trafico real es $(if ($null -eq $real) { "desconocido" } else { "$real %" }) (ultimo minuto)" -SoloAviso
@@ -243,7 +246,7 @@ function Step-Estado {
 function Step-Canary {
   if (-not $script:TienePorcentaje) { throw "Falta el porcentaje. Ejemplo:  .\demo.ps1 canary 50" }
   Invoke-Exe git @("-C", $Repo, "fetch", "-q", "origin", "main")
-  if ((Get-PesoGit) -eq $Porcentaje) { Write-Host "main ya tiene v2 al $Porcentaje %: no hay nada que cambiar." -ForegroundColor Yellow; return }
+  if ((Get-PorcentajeGit) -eq $Porcentaje) { Write-Host "main ya tiene v2 al $Porcentaje %: no hay nada que cambiar." -ForegroundColor Yellow; return }
 
   $rama = "canary/v2-al-$Porcentaje-" + (Get-Date -Format "MMdd-HHmmss")
   $titulo = "canary: v2 (Quarkus) al $Porcentaje%"
@@ -265,13 +268,11 @@ function Step-Canary {
 }
 
 function Step-Romper {
-  # Con v2 al 100 % no queda otra version que atienda: romperla ahi si tumba el servicio.
-  $peso = Get-PesoGit
-  if ($peso -eq 0 -or $peso -eq 100) { throw "v2 esta al $peso %. Este paso necesita trafico en las dos versiones, por ejemplo 50 %." }
+  if ((Get-PorcentajeGit) -eq 0) { throw "v2 esta al 0 %: no hay nada que romper. Primero sube el canary." }
   & (Join-Path $Repo "scripts\chaos.ps1") down 6>$null
   Write-Host "v2 esta caida." -ForegroundColor Red
-  $s = Wait-Que "Kong no saco a v2 del reparto" 30 { (Get-SaludV2) -eq $false }
-  Write-Host "Kong saco a v2 del reparto en $s s. v1 atiende todo." -ForegroundColor Green
+  $s = Wait-Que "Kong no marco a v2 como caida" 30 { (Get-SaludV2) -eq $false }
+  Write-Host "Kong lo detecto en $s s. Los usuarios de v2 pasan a v1." -ForegroundColor Green
   Write-Host "Siguiente:  .\demo.ps1 recuperar"
 }
 
@@ -279,7 +280,7 @@ function Step-Recuperar {
   & (Join-Path $Repo "scripts\chaos.ps1") off 6>$null
   Write-Host "v2 vuelve a responder." -ForegroundColor Green
   $s = Wait-Que "Kong no reincorporo a v2" 30 { (Get-SaludV2) -eq $true }
-  Write-Host "Kong la reincorporo en $s s, con el mismo peso de antes." -ForegroundColor Green
+  Write-Host "Kong la vio sana en $s s. Los mismos usuarios regresan a v2." -ForegroundColor Green
 }
 
 function Step-Bajar {

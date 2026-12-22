@@ -45,8 +45,8 @@ jobs:
       - name: Resumen en el job
         run: |
           {
-            echo "### Pesos del canary en este commit"
-            grep -A1 '# canary:v' "$KONG_STATE" | sed 's/^ *//'
+            echo "### % de usuarios en v2 en este commit"
+            grep '# canary:v2' "$KONG_STATE" | sed 's/^ *//'
             echo
             echo '```'
             cat diff.txt

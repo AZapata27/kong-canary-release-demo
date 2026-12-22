@@ -5,10 +5,6 @@
 // -> (opcional) checkout. Entre pasos espera como una persona (think time).
 //
 // Elige el tipo de prueba con -e SCENARIO=smoke|demo|load|stress|spike|soak (por defecto smoke).
-// Elige la variante del canary con -e TARGET:
-//   weighted (por defecto) -> /products, /carts...   pesos del Upstream (cart-route, p. ej. 95/5)
-//   plugin                 -> /plugin/products...    plugin canary: % de USUARIOS, sticky por X-User-Id
-//   header                 -> X-Canary: always       ruta A/B, todo a v2 (testers internos)
 //
 // Ejemplo (PowerShell, desde la raíz del repo):
 //   docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load /scripts/canary.js
@@ -17,14 +13,6 @@ import { check, group, sleep } from 'k6';
 import { Counter, Rate, Trend } from 'k6/metrics';
 
 const BASE_URL = __ENV.BASE_URL || 'http://kong-dp:8000';
-const TARGETS = {
-  weighted: { prefix: '', headers: {} },
-  plugin: { prefix: '/plugin', headers: {} },
-  header: { prefix: '', headers: { 'X-Canary': 'always' } },
-};
-const TARGET = __ENV.TARGET || 'weighted';
-if (!TARGETS[TARGET]) throw new Error(`TARGET desconocido: ${TARGET}. Usa: ${Object.keys(TARGETS).join(', ')}`);
-const PREFIX = __ENV.PATH_PREFIX !== undefined ? __ENV.PATH_PREFIX : TARGETS[TARGET].prefix;
 const SCENARIO = __ENV.SCENARIO || 'smoke';
 const CHAOS = __ENV.CHAOS === 'true';                        // demo de caos: thresholds relajados
 const DURATION = __ENV.DURATION || '';                       // sobreescribe la meseta de load/soak
@@ -41,8 +29,8 @@ const canaryLatency = new Trend('canary_latency', true);     // {runtime}  (ms)
 const canaryErrors = new Rate('canary_errors');              // {runtime}  5xx del backend
 const rateLimited = new Rate('rate_limited');                // 429 de Kong (rate-limiting)
 const businessRejects = new Counter('business_rejects');     // 409/422: regla de negocio, no falla técnica
-// Afinidad: un usuario (VU) que ya vio una versión y después recibe la otra. Con TARGET=plugin debe
-// ser 0 (sticky por X-User-Id). Con weighted es normal que crezca: los pesos reparten por request.
+// Afinidad: un usuario que ya vio una versión y después recibe la otra. El plugin canary es sticky por
+// X-User-Id: debe ser 0, salvo que v2 falle (fallback a v1).
 const affinityBreaks = new Counter('affinity_breaks');
 const usersOnV2 = new Rate('users_on_v2');                    // % de usuarios cuya primera respuesta fue v2
 
@@ -56,7 +44,7 @@ const SCENARIOS = {
   // Smoke: ¿funciona todo? Pocos usuarios, poco tiempo. Córrelo siempre antes de una prueba grande.
   smoke: { executor: 'constant-vus', vus: 2, duration: DURATION || '30s' },
   // Demo: carga plana de fondo para la demo en vivo (la lanza demo.ps1 subir). ~35 req/s desde el primer
-  // segundo y sin rampas: en Grafana solo se mueve lo que tú cambias (pesos o caos). Lejos del rate limit.
+  // segundo y sin rampas: en Grafana solo se mueve lo que tú cambias (% o caos). Lejos del rate limit.
   demo: {
     executor: 'constant-arrival-rate', rate: 8, timeUnit: '1s',
     preAllocatedVUs: 60, maxVUs: 150, duration: DURATION || '3h',
@@ -106,7 +94,7 @@ if (!SCENARIOS[SCENARIO]) throw new Error(`SCENARIO desconocido: ${SCENARIO}. Us
 
 export const options = {
   scenarios: { [SCENARIO]: SCENARIOS[SCENARIO] },
-  tags: { testid: `${SCENARIO}-${TARGET}${CHAOS ? '-chaos' : ''}` },  // separa corridas en Grafana (variable "testid")
+  tags: { testid: `${SCENARIO}${CHAOS ? '-chaos' : ''}` },  // separa corridas en Grafana (variable "testid")
   // Thresholds = criterios de aceptación. Si uno falla, k6 termina con código != 0 (sirve en CI).
   thresholds: CHAOS ? {
     // Demo de caos (-e CHAOS=true): se ESPERAN errores y cambios de versión mientras v2 está caída.
@@ -123,8 +111,7 @@ export const options = {
     'canary_errors{runtime:spring-boot}': ['rate<0.01'],
     'canary_latency{runtime:quarkus}': ['p(95)<300'],   // v2 debe responder tan rápido como se espera
     'canary_latency{runtime:spring-boot}': ['p(95)<300'],
-    // Solo con el plugin: ningún usuario puede ver v1 y v2 mezcladas.
-    ...(TARGET === 'plugin' ? { affinity_breaks: ['count==0'] } : {}),
+    affinity_breaks: ['count==0'],                      // ningún usuario puede ver v1 y v2 mezcladas
   },
   summaryTrendStats: ['avg', 'p(50)', 'p(95)', 'p(99)', 'max'],
 };
@@ -134,12 +121,20 @@ export const options = {
 const SKUS = (__ENV.SKUS || 'CB-004,MS-002,KB-001').split(',');
 
 function headers(userId) {
-  return { 'Content-Type': 'application/json', 'X-User-Id': userId, ...TARGETS[TARGET].headers };
+  return { 'Content-Type': 'application/json', 'X-User-Id': userId };
 }
 
-// Versión que vio cada usuario. Vive en la memoria del VU: cada VU es un usuario estable.
+// Usuario de esta iteración. En las pruebas, un VU = un usuario. En la demo cada compra es de uno de 200
+// clientes al azar: con solo ~40 VUs, un 5 % serían 2 usuarios y el gráfico saldría a saltos.
+function pickUser() {
+  if (SCENARIO !== 'demo') return `k6-user-${__VU}`;
+  firstRuntime = null;   // cliente nuevo: la afinidad se comprueba dentro de su compra
+  return `cli-${1 + Math.floor(Math.random() * 200)}`;
+}
+
+// Primera versión que vio el usuario actual.
 let firstRuntime = null;
-function trackAffinity(runtime) {
+function trackAffinity(runtime, user) {
   if (runtime !== 'spring-boot' && runtime !== 'quarkus') return;
   if (firstRuntime === null) {
     firstRuntime = runtime;
@@ -147,7 +142,7 @@ function trackAffinity(runtime) {
   } else if (runtime !== firstRuntime) {
     affinityBreaks.add(1);
     // Deja rastro para buscarlo en Loki (canary_user) y Tempo: quién cambió, de qué a qué y cuándo.
-    console.warn(`afinidad rota: k6-user-${__VU} ${firstRuntime} -> ${runtime} a las ${new Date().toISOString()}`);
+    console.warn(`afinidad rota: ${user} ${firstRuntime} -> ${runtime} a las ${new Date().toISOString()}`);
     firstRuntime = runtime;   // cuenta cada cambio una vez
   }
 }
@@ -170,7 +165,7 @@ function track(res, name) {
   canaryResponses.add(1, { runtime, version, step: name });
   canaryLatency.add(res.timings.duration, { runtime, step: name });
   canaryErrors.add(res.status >= 500, { runtime });
-  trackAffinity(runtime);
+  trackAffinity(runtime, res.request.headers['X-User-Id']);
   return check(res, {
     [`${name}: sin error del servidor`]: (r) => r.status < 500,
     [`${name}: respondió v1 o v2 (X-Service-Runtime)`]: () => runtime === 'spring-boot' || runtime === 'quarkus',
@@ -178,13 +173,13 @@ function track(res, name) {
 }
 
 export default function () {
-  const userId = `k6-user-${__VU}`;   // un VU = un usuario estable: así se ve la afinidad del plugin
+  const userId = pickUser();
   const h = { headers: headers(userId), timeout: REQUEST_TIMEOUT };
 
   let sku = SKUS[Math.floor(Math.random() * SKUS.length)];
 
   group('1. Ver catálogo', () => {
-    const res = http.get(`${BASE_URL}${PREFIX}/products`, { ...h, tags: { name: 'GET /products' } });
+    const res = http.get(`${BASE_URL}/products`, { ...h, tags: { name: 'GET /products' } });
     track(res, 'catalogo');
     check(res, { 'catalogo: 200': (r) => r.status === 200 });
   });
@@ -192,7 +187,7 @@ export default function () {
 
   let cartId;
   group('2. Crear carrito', () => {
-    const res = http.post(`${BASE_URL}${PREFIX}/carts`, JSON.stringify({ customerId: userId }),
+    const res = http.post(`${BASE_URL}/carts`, JSON.stringify({ customerId: userId }),
       { ...h, tags: { name: 'POST /carts' } });
     track(res, 'crear-carrito');
     if (res.status === 200 || res.status === 201) {
@@ -204,7 +199,7 @@ export default function () {
   think();
 
   group('3. Agregar producto', () => {
-    const res = http.post(`${BASE_URL}${PREFIX}/carts/${cartId}/items`,
+    const res = http.post(`${BASE_URL}/carts/${cartId}/items`,
       JSON.stringify({ sku, quantity: 1 }),
       { ...h, tags: { name: 'POST /carts/{id}/items' } });   // tag name agrupa URLs con id variable
     track(res, 'agregar-item');
@@ -212,8 +207,8 @@ export default function () {
   think();
 
   group('4. Ver carrito', () => {
-    // El carrito se creó quizá en v1 y se lee quizá en v2: la base es la misma, el carrito también.
-    const res = http.get(`${BASE_URL}${PREFIX}/carts/${cartId}`, { ...h, tags: { name: 'GET /carts/{id}' } });
+    // La base es la misma para v1 y v2: el carrito sobrevive si el usuario cambia de versión.
+    const res = http.get(`${BASE_URL}/carts/${cartId}`, { ...h, tags: { name: 'GET /carts/{id}' } });
     track(res, 'ver-carrito');
     check(res, { 'ver-carrito: mismo carrito': (r) => r.status !== 200 || r.json('id') === cartId });
   });
@@ -221,7 +216,7 @@ export default function () {
   if (Math.random() < CHECKOUT_RATIO) {
     think();
     group('5. Checkout', () => {
-      const res = http.post(`${BASE_URL}${PREFIX}/carts/${cartId}/checkout`, null,
+      const res = http.post(`${BASE_URL}/carts/${cartId}/checkout`, null,
         { ...h, tags: { name: 'POST /carts/{id}/checkout' } });
       track(res, 'checkout');   // 422 = sin stock: regla de negocio, no falla técnica
     });

@@ -8,7 +8,7 @@
 #
 # Por qué el conector count: el plugin prometheus de Kong cuenta por Service/Route, NO por Target.
 # El access log de Kong sí trae los headers de respuesta X-Service-Runtime / X-Service-Version que pone
-# cart-service, así que contamos por la versión REAL que respondió (no por el peso configurado).
+# cart-service, así que contamos por la versión REAL que respondió (no por el % configurado).
 receivers:
   otlp:
     protocols:

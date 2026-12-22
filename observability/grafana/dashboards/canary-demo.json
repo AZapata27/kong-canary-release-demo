@@ -55,7 +55,7 @@
       "id": 1,
       "type": "stat",
       "title": "Tráfico en v2 · Quarkus",
-      "description": "Requests que respondió v2 / requests que respondió algún backend (ruta por pesos).",
+      "description": "Requests que respondió v2 / requests que respondió algún backend. El plugin canary reparte usuarios, así que se acerca al % configurado sin ser exacto.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -121,7 +121,7 @@
       "id": 2,
       "type": "stat",
       "title": "Errores que ve el cliente",
-      "description": "5xx entregados al cliente, vengan del backend o de Kong. Si Kong reintenta en v1 y sale bien, no cuenta.",
+      "description": "5xx entregados al cliente, vengan del backend o de Kong.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -195,7 +195,7 @@
       "id": 3,
       "type": "stat",
       "title": "v1 · Spring Boot",
-      "description": "Salud del Target v1 según los health checks de Kong. Con peso 0 Kong deja de chequearlo: \"EN PAUSA\" quiere decir sin tráfico, no caído.",
+      "description": "Salud de v1 según los health checks de su Upstream en Kong.",
       "gridPos": {
         "h": 8,
         "w": 4,
@@ -212,7 +212,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(kong_upstream_target_health{upstream=\"cart-upstream\",target=\"host.docker.internal:8081\",state=\"healthy\"}) + 2 * max(kong_upstream_target_health{upstream=\"cart-upstream\",target=\"host.docker.internal:8081\",state=\"healthchecks_off\"})",
+          "expr": "max(kong_upstream_target_health{upstream=\"cart-v1-upstream\",state=\"healthy\"})",
           "legendFormat": "",
           "refId": "A",
           "range": true,
@@ -237,10 +237,6 @@
               {
                 "color": "green",
                 "value": 1
-              },
-              {
-                "color": "#6E7681",
-                "value": 2
               }
             ]
           },
@@ -255,10 +251,6 @@
                 "1": {
                   "text": "SANA",
                   "color": "green"
-                },
-                "2": {
-                  "text": "EN PAUSA",
-                  "color": "#6E7681"
                 }
               }
             }
@@ -280,7 +272,7 @@
         "justifyMode": "center",
         "orientation": "auto",
         "text": {
-          "valueSize": 44
+          "valueSize": 52
         }
       }
     },
@@ -288,7 +280,7 @@
       "id": 4,
       "type": "stat",
       "title": "v2 · Quarkus",
-      "description": "Salud del Target v2 según los health checks de Kong. Con peso 0 Kong deja de chequearlo: \"EN PAUSA\" quiere decir sin tráfico, no caído.",
+      "description": "Salud de v2 según los health checks de su Upstream en Kong.",
       "gridPos": {
         "h": 8,
         "w": 4,
@@ -305,7 +297,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(kong_upstream_target_health{upstream=\"cart-upstream\",target=\"toxiproxy:18082\",state=\"healthy\"}) + 2 * max(kong_upstream_target_health{upstream=\"cart-upstream\",target=\"toxiproxy:18082\",state=\"healthchecks_off\"})",
+          "expr": "max(kong_upstream_target_health{upstream=\"cart-v2-upstream\",state=\"healthy\"})",
           "legendFormat": "",
           "refId": "A",
           "range": true,
@@ -330,10 +322,6 @@
               {
                 "color": "green",
                 "value": 1
-              },
-              {
-                "color": "#6E7681",
-                "value": 2
               }
             ]
           },
@@ -348,10 +336,6 @@
                 "1": {
                   "text": "SANA",
                   "color": "green"
-                },
-                "2": {
-                  "text": "EN PAUSA",
-                  "color": "#6E7681"
                 }
               }
             }
@@ -373,7 +357,7 @@
         "justifyMode": "center",
         "orientation": "auto",
         "text": {
-          "valueSize": 44
+          "valueSize": 52
         }
       }
     },

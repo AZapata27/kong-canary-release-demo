@@ -1,10 +1,10 @@
 # Configuración declarativa de Kong para la PoC de canary release.
 # La aplica decK (`deck gateway sync`) contra el control plane de Konnect.
-# NO edites los pesos a mano en medio de una demo: usa scripts/set-canary.ps1 (o .sh).
+# NO edites el % a mano en medio de una demo: usa .\demo.ps1 canary N (o scripts/set-canary.ps1).
 #
 # Backend real: cart-service. v1 = Spring Boot, v2 = Quarkus, mismo contrato HTTP y
-# la MISMA base Postgres (repo AZapata27/cart-service). Corren en tu equipo con el
-# docker compose de cart-service (puertos 8081 y 8082) y el data plane los alcanza
+# la MISMA base Postgres (repo AZapata27/kong-demo-cart-service). Corren en tu equipo con el
+# docker compose de kong-demo-cart-service (puertos 8081 y 8082) y el data plane los alcanza
 # por host.docker.internal. v2 pasa por el contenedor toxiproxy (:18082) para la demo de caos.
 _format_version: "3.0"
 _info:
@@ -13,14 +13,14 @@ _info:
   defaults: {}
 
 upstreams:
-  # Upstream = balanceador virtual de Kong. Agrupa varios Targets y reparte el tráfico por peso.
-  - name: cart-upstream
-    algorithm: round-robin   # round-robin ponderado: los pesos se respetan de forma proporcional
+  # Upstream = balanceador virtual de Kong con health checks. Uno por versión: el plugin canary elige la
+  # versión y el Upstream de esa versión dice si está sana. Los comentarios de abajo valen para los dos.
+  - name: cart-v1-upstream
     # Health checks calibrados para la demo de caos (chaos/README y scripts/chaos.ps1):
     #  - ACTIVO: Kong llama a /health/readiness de cada Target cada pocos segundos. Detecta la caída
-    #    aunque no llegue tráfico y es lo único que devuelve un Target al reparto cuando se recupera.
+    #    aunque no llegue tráfico y es lo único que devuelve un Target cuando se recupera.
     #  - PASIVO (circuit breaker): Kong mira las respuestas del tráfico real. Si un Target acumula
-    #    fallos seguidos lo saca del reparto al instante, sin esperar al chequeo activo.
+    #    fallos seguidos lo marca caído al instante, sin esperar al chequeo activo.
     # Umbrales: 2 fallos de conexión o 3 timeouts para sacar un Target; timeout de 2 s para no marcar
     # como caído a un backend que solo está lento por la carga (falsos positivos con k6).
     healthchecks: &hc
@@ -46,141 +46,61 @@ upstreams:
           tcp_failures: 2
           timeouts: 3
     targets:
-      # Target = instancia real (host:puerto). El peso define el % de tráfico.
-      # Los comentarios canary:v1 / canary:v2 los usan scripts/set-canary.* para reescribir los pesos.
-      # v2 pasa por Toxiproxy (contenedor del compose) para poder inyectarle fallos en vivo:
-      # sin caos activo, Toxiproxy reenvía tal cual a host.docker.internal:8082 (latencia < 1 ms).
-      - target: host.docker.internal:8081 # canary:v1 (Spring Boot)
-        weight: 95
-      - target: toxiproxy:18082 # canary:v2 (Quarkus, vía Toxiproxy)
-        weight: 5
-
-  # Un Upstream por versión para la variante del plugin canary: cada una con su health check.
-  - name: cart-v1-upstream
-    healthchecks: *hc
-    targets:
+      # Target = instancia real (host:puerto). En producción aquí van todas las réplicas de v1.
       - target: host.docker.internal:8081   # v1 (Spring Boot)
   - name: cart-v2-upstream
-    healthchecks: *hc   # si v2 se queda sin Targets sanos, el plugin canary hace fallback a v1
+    healthchecks: *hc                       # si v2 se queda sin Targets sanos, el plugin manda a v1
     targets:
-      - target: toxiproxy:18082             # v2 (Quarkus) vía Toxiproxy
+      # Pasa por Toxiproxy (contenedor del compose) para poder inyectarle fallos en vivo: sin caos activo
+      # reenvía tal cual a host.docker.internal:8082 (latencia < 1 ms).
+      - target: toxiproxy:18082             # v2 (Quarkus)
 
 services:
-  # Service = la API "lógica". Apunta al Upstream, no a un host fijo: así el canary es transparente.
+  # Service = la API "lógica". Apunta a la versión estable (v1) y el plugin canary desvía un % a v2.
   - name: cart-api
-    host: cart-upstream
+    host: cart-v1-upstream
     port: 8080               # se ignora: cada Target trae su puerto
     protocol: http
     routes:
       # Route = regla de entrada. Solo se publican los paths de negocio; /health queda privado.
-      # strip_path false: el backend recibe el mismo path y el header Location de POST /carts sigue siendo válido.
+      # strip_path false: el backend recibe el mismo path.
       - name: cart-route
         paths: [/products, /carts, /version]
         strip_path: false
+        # preserve_host: el backend ve el Host del cliente (localhost:8000), así el header Location
+        # de POST /carts apunta a Kong y no filtra el host interno (http://toxiproxy:18082/...).
+        preserve_host: true
         protocols: [http, https]   # explícito: en una prueba con 3.15 DB-less, sin esto respondió 426 (pide HTTPS)
         methods: [GET, POST, PUT, DELETE]
     plugins:
       # Plugin = comportamiento añadido sin tocar el backend.
+      # canary = plugin oficial Canary Release (Enterprise): la ÚNICA pieza que decide v1 o v2.
+      #  - Reparte USUARIOS, no requests: el mismo X-User-Id cae siempre en la misma versión, y al subir el
+      #    % los que ya estaban en v2 se quedan. Sin ese header usa el Consumer y, si no hay, la IP.
+      #  - upstream_fallback: si v2 no tiene Targets sanos, sus usuarios van a v1 y vuelven solos.
+      #  - El % lo sube un PR revisado (GitOps), no una rampa por tiempo (start/duration/steps),
+      #    porque el plugin no mira métricas: una rampa automática seguiría subiendo con v2 fallando.
+      #  - Al terminar la migración: apunta el Service a cart-v2-upstream y quita el plugin.
+      - name: canary
+        config:
+          percentage: 5 # canary:v2 (% de usuarios en v2; lo reescribe scripts/set-canary.ps1)
+          hash: header         # consumer | ip | header | allow | deny | none
+          hash_header: X-User-Id   # con Consumers autenticados, mejor hash: consumer
+          upstream_host: cart-v2-upstream   # nombre de un Upstream de Kong => usa su health check
+          upstream_fallback: true
       - name: correlation-id          # cada request lleva un X-Request-ID trazable
         config:
           header_name: X-Request-ID
           generator: uuid#counter
           echo_downstream: true
-      - name: response-transformer    # deja visible qué ruta sirvió la respuesta
-        config:
-          add:
-            headers:
-              - "X-Demo-Route:weighted"
-      # Rate limiting: protege a los backends durante el canary. Calibrado para la demo:
-      # traffic.ps1 -Loop manda ráfagas de 100 req en ~1.2 s (~85 req/s) y luego espera 2 s,
-      # así que con 80/s solo las últimas de cada ráfaga salen 429.
-      # Súbelo (o quítalo) por PR y el cambio llega al data plane en segundos.
+      # Rate limiting: protege a los backends durante el canary. La carga de la demo (~30 req/s) queda
+      # lejos del límite; con k6 SCENARIO=stress se ven los 429.
       - name: rate-limiting
         config:
           second: 80            # ventana fija de 1 s por cliente
           limit_by: ip          # sin Consumers autenticados, cada IP cliente tiene su propio contador
           policy: local         # contador en memoria del data plane (DB-less): rápido, por nodo
           hide_client_headers: false   # expone X-RateLimit-Limit-Second / -Remaining-Second y RateLimit-*
-
-  # Variante A/B: quien envíe el header X-Canary: always va directo a v2 (testers internos, QA).
-  - name: cart-api-v2-direct
-    # Upstream de v2 (no un host suelto): hereda su health check activo/pasivo y pasa por
-    # Toxiproxy como las otras variantes. Antes apuntaba a toxiproxy:18082 y Kong nunca sacaba a v2.
-    host: cart-v2-upstream
-    port: 8080               # se ignora: el Target trae su puerto
-    protocol: http
-    routes:
-      - name: cart-route-canary-header
-        paths: [/products, /carts, /version]
-        strip_path: false
-        # preserve_host: el backend ve el Host del cliente (localhost:8000), así el header Location
-        # de POST /carts apunta a Kong y no filtra el host interno (http://toxiproxy:18082/...).
-        preserve_host: true
-        protocols: [http, https]
-        methods: [GET, POST, PUT, DELETE]
-        headers:
-          X-Canary:
-            - always
-        # Una Route con condición de header gana sobre la que solo tiene path.
-    plugins:
-      # Igual que en cart-api: sin él, esta variante no tenía X-Request-ID ni correlation_id
-      # en trazas y logs.
-      - name: correlation-id
-        config:
-          header_name: X-Request-ID
-          generator: uuid#counter
-          echo_downstream: true
-      - name: response-transformer
-        config:
-          add:
-            headers:
-              - "X-Demo-Route:header-canary"
-
-  # Variante 3: plugin oficial Canary Release (Enterprise), en una ruta APARTE (/plugin/...)
-  # para no tocar el canary por pesos. El Service apunta a v1 y el plugin desvía un % a v2.
-  # Buenas prácticas aplicadas:
-  #  - Afinidad (sticky) por X-User-Id: el MISMO usuario siempre cae en la MISMA versión.
-  #  - Cada versión detrás de su propio Upstream con health check activo, no un host suelto.
-  #  - upstream_fallback: si v2 no tiene targets sanos, sus usuarios vuelven a v1 solos.
-  #  - canary_by_header_name: QA fuerza la versión con X-Canary: always | never.
-  #  - El % lo sube un PR revisado (GitOps), no una rampa por tiempo (start/duration/steps),
-  #    porque el plugin no mira métricas: una rampa automática seguiría subiendo con v2 fallando.
-  # Prueba: .\scripts\traffic.ps1 -Url http://localhost:8000/plugin/version -Users 20 -Loop
-  - name: cart-api-canary-plugin
-    host: cart-v1-upstream     # versión estable
-    port: 8080                 # se ignora: el Target trae su puerto
-    protocol: http
-    routes:
-      - name: cart-route-canary-plugin
-        paths: [/plugin]
-        strip_path: true       # /plugin/version -> /version en el backend
-        protocols: [http, https]
-        methods: [GET, POST, PUT, DELETE]
-    plugins:
-      - name: canary
-        config:
-          percentage: 20       # % de USUARIOS (no de requests) en v2. En producción se empieza en 1-5 %.
-          hash: header         # consumer | ip | header | allow | deny | none
-          hash_header: X-User-Id   # con Consumers autenticados, mejor hash: consumer
-          upstream_host: cart-v2-upstream   # nombre de un Upstream de Kong => hereda su health check
-          upstream_fallback: true           # v2 sin targets sanos => la request va a v1
-          canary_by_header_name: X-Canary   # X-Canary: always => v2, never => v1 (QA / soporte)
-      - name: correlation-id
-        config:
-          header_name: X-Request-ID
-          generator: uuid#counter
-          echo_downstream: true
-      - name: rate-limiting    # misma protección que la ruta por pesos
-        config:
-          second: 80
-          limit_by: ip
-          policy: local
-          hide_client_headers: false
-      - name: response-transformer
-        config:
-          add:
-            headers:
-              - "X-Demo-Route:canary-plugin"
 
 # Plugins GLOBALES (sin service/route): aplican a todo el tráfico del data plane.
 # Alimentan el perfil observability de docker-compose (Grafana, Prometheus, Tempo, Loki).

@@ -30,7 +30,7 @@ jobs:
             $errores | ForEach-Object { Write-Host "$($_.Extent.File): $($_.Message)"; $malos++ }
           }
           if ($malos) { exit 1 }
-      - name: "demo.ps1 canary: la rama solo cambia los dos pesos"
+      - name: "demo.ps1 canary: la rama solo cambia el porcentaje"
         run: |
           # Un repo bare local hace de GitHub: no se empuja nada al repo real.
           $remoto = Join-Path $env:RUNNER_TEMP "origen.git"
@@ -43,7 +43,7 @@ jobs:
           $rama = git -C $remoto for-each-ref --format="%(refname:short)" refs/heads/canary
           $cambios = git -C $remoto diff --numstat main $rama
           Write-Host $cambios
-          if ("$cambios" -notmatch '^2\s+2\s+kong/kong\.yaml$') { Write-Host "Se esperaban solo 2 lineas cambiadas en kong.yaml"; exit 1 }
+          if ("$cambios" -notmatch '^1\s+1\s+kong/kong\.yaml$') { Write-Host "Se esperaban solo 1 linea cambiada en kong.yaml"; exit 1 }
           if (@(git worktree list).Count -ne 1) { Write-Host "Quedo un worktree temporal sin borrar"; exit 1 }
       - name: "demo.ps1 estado: sin nada levantado avisa en rojo, no revienta"
         run: |
