@@ -32,11 +32,13 @@ param(
   [string]$Paso = "ayuda",
   [Parameter(Position = 1)][ValidateRange(0, 100)][int]$Porcentaje,
   [switch]$NoAbrir,
-  [string]$CartService = (Join-Path (Split-Path -Parent $PSScriptRoot) "cart-service")
+  [string]$CartService = ""
 )
 $ErrorActionPreference = "Stop"
 
 $Repo = $PSScriptRoot
+# No va como valor por defecto en param(): en Windows PowerShell 5.1 $PSScriptRoot llega vacio ahi.
+if (-not $CartService) { $CartService = Join-Path (Split-Path -Parent $Repo) "cart-service" }
 $Grafana = "http://localhost:3000/d/canary-demo?kiosk"
 $ImagenV1 = "cart-service:1.1.0-spring"
 $ImagenV2 = "cart-service:2.0.0-quarkus"
