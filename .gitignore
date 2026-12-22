@@ -1,6 +1,5 @@
 # Secretos y material local: nunca al repo
-**/certs/*
-!**/certs/.gitkeep
+**/certs/
 **/.env
 *.key
 *.pem
