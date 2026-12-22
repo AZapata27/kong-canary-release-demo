@@ -157,7 +157,7 @@ services:
       - ./k6/reports:/reports          # opción 1: reporte HTML del web dashboard al terminar la prueba
     environment:
       BASE_URL: ${K6_BASE_URL:-http://kong-dp:8000}
-      # k6 -> OTel Collector (OTLP gRPC :4317) -> Prometheus -> Grafana (opción 2: dashboard oficial de k6).
+      # k6 -> OTel Collector (OTLP gRPC :4317) -> Prometheus -> Grafana (dashboard completo del canary).
       # K6_OUT= (vacío) para correr sin enviar métricas.
       K6_OUT: ${K6_OUT:-opentelemetry}
       K6_OTEL_EXPORTER_PROTOCOL: grpc

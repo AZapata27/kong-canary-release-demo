@@ -25,29 +25,17 @@ docker logs kong-dp 2>&1 | Select-String "unhealthy|healthy"
 
 En Grafana (Explore → Loki) el recorrido de un usuario: `{service_name="kong-dp"} | canary_user="k6-user-12"`, y en el dashboard del canary el panel "Targets caídos".
 
-**Ver los resultados de k6: dos opciones nativas**
-
-| | Opción 1: web dashboard de k6 | Opción 2: dashboard oficial de k6 en Grafana |
-|---|---|---|
-| Qué es | UI que trae el binario de k6, sin instalar nada | Dashboard "k6 OpenTelemetry Prometheus" del repo grafana/k6, provisionado como código |
-| Dónde | http://localhost:5665 mientras corre + reporte HTML al terminar | Grafana → carpeta Kong PoC → "k6 · OpenTelemetry (dashboard oficial de k6)" |
-| Fuerte en | Reporte autocontenido para enviar a un cliente; cero infraestructura | Histórico, comparar corridas (`testid`), junto a las métricas de Kong y del canary |
-| Débil en | Solo vive durante la prueba (o el HTML); no cruza con Kong | Necesita el perfil observability |
+**Ver los resultados de k6.** El binario trae un reporte web: se ve mientras corre la prueba y al terminar deja un HTML que puedes enviar. En Grafana, el dashboard completo del canary muestra las latencias vistas desde k6 junto a las de Kong.
 
 ```powershell
-# Opción 1: web dashboard en vivo + reporte HTML en k6\reports\
 $env:K6_WEB_DASHBOARD="true"; $env:K6_WEB_DASHBOARD_EXPORT="/reports/load.html"
 docker compose --profile observability --profile loadtest run --rm --service-ports k6 run -e SCENARIO=load /scripts/canary.js
 start http://localhost:5665            # mientras corre
 start .\k6\reports\load.html    # al terminar
 Remove-Item Env:K6_WEB_DASHBOARD, Env:K6_WEB_DASHBOARD_EXPORT
-
-# Opción 2: dashboard oficial en Grafana (corre k6 normal y filtra por "Test ID", p. ej. load)
-docker compose --profile observability --profile loadtest run --rm k6 run -e SCENARIO=load /scripts/canary.js
-start "http://localhost:3000/d/k6-otel-oficial"
 ```
 
-`--service-ports` es necesario en la opción 1 porque `docker compose run` no publica puertos por defecto. El dashboard oficial viene de `grafana/k6` (`examples/docker-compose/opentelemetry`, licencia AGPL-3.0 del repo); se le corrigieron dos nombres de métricas (`k6_http_reqs`, `k6_dropped_iterations`) para que coincidan con lo que exporta k6 2.4.
+`--service-ports` es necesario porque `docker compose run` no publica puertos por defecto.
 
 **Requests muy lentas o `dropped_iterations`**: k6 corta cada request a los 10 s (`-e REQUEST_TIMEOUT=10s`; el valor por defecto de k6 y de Kong hacia el upstream es 60 s). Una request colgada retiene a un usuario virtual y k6 se queda sin VUs para iniciar iteraciones (`dropped_iterations`). Para encontrar la causa, en Grafana → Explore → Tempo busca `{resource.service.name="kong-dp" && duration > 5s}`: el span `kong.balancer` dice a qué versión (puerto 8081/8082) fue y cuánto tardó el backend.
 
