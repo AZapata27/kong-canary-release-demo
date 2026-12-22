@@ -1,9 +1,9 @@
-# GitOps de la PoC canary: Git es la fuente de verdad y decK la aplica en Konnect.
+# GitOps de la demo canary: Git es la fuente de verdad y decK la aplica en Konnect.
 #   Pull request  -> valida el archivo y muestra el diff contra el control plane (no cambia nada)
 #   Push a main   -> valida y aplica con deck gateway sync, en un solo job: el diff ya se revisó en el PR
 #                    y arrancar otra máquina solo alarga la espera en vivo
 # Secret requerido: KONNECT_TOKEN (Settings > Secrets and variables > Actions).
-# Variables opcionales: KONNECT_CP_NAME (default poc-canary), KONNECT_REGION (default us).
+# Variables opcionales: KONNECT_CP_NAME (default canary-release-demo), KONNECT_REGION (default us).
 name: canary-release
 
 on:
@@ -26,7 +26,7 @@ env:
   KONG_STATE: kong/kong.yaml
   # decK lee cualquier flag desde variables DECK_*: así el token no aparece en la línea de comandos.
   DECK_KONNECT_TOKEN: ${{ secrets.KONNECT_TOKEN }}
-  DECK_KONNECT_CONTROL_PLANE_NAME: ${{ vars.KONNECT_CP_NAME || 'poc-canary' }}
+  DECK_KONNECT_CONTROL_PLANE_NAME: ${{ vars.KONNECT_CP_NAME || 'canary-release-demo' }}
   DECK_KONNECT_ADDR: https://${{ vars.KONNECT_REGION || 'us' }}.api.konghq.com
 
 defaults:
