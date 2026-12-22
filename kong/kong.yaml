@@ -16,7 +16,7 @@ upstreams:
   # Upstream = balanceador virtual de Kong con health checks. Uno por versión: el plugin canary elige la
   # versión y el Upstream de esa versión dice si está sana. Los comentarios de abajo valen para los dos.
   - name: cart-v1-upstream
-    # Health checks calibrados para la demo de caos (chaos/README y scripts/chaos.ps1):
+    # Health checks calibrados para la demo de caos (docs/caos.md y scripts/chaos.ps1):
     #  - ACTIVO: Kong llama a /health/readiness de cada Target cada pocos segundos. Detecta la caída
     #    aunque no llegue tráfico y es lo único que devuelve un Target cuando se recupera.
     #  - PASIVO (circuit breaker): Kong mira las respuestas del tráfico real. Si un Target acumula

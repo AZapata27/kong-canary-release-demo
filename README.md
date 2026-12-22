@@ -54,7 +54,7 @@ Detalles que conviene saber:
 - **El % es de usuarios.** El plugin reparte por `X-User-Id`, así que el tráfico real se acerca al porcentaje sin ser exacto.
 - **Un error suelto es normal.** La request que descubre la caída de v2 puede fallar; a partir de ahí todas van a v1. No prometas cero errores.
 - **`canary` no toca tu trabajo.** Crea la rama desde `origin/main` en una carpeta temporal, sin importar en qué rama estés ni qué tengas sin commit.
-- **Extras si preguntan:** [trazas y dashboard completo](docs/observabilidad.md), [pruebas de carga](docs/pruebas-de-carga.md) y [otros tipos de fallo](docs/caos.md). Con Insomnia, la colección `insomnia/canary-collection.yaml` trae un usuario de v1 y uno de v2.
+- **Extras si preguntan:** [trazas y dashboard completo](docs/observabilidad.md), [pruebas de carga](docs/pruebas-de-carga.md) y [otros tipos de fallo](docs/caos.md).
 
 ## Conceptos de Kong que usa esta demo
 
@@ -91,7 +91,7 @@ Así nada se hace por clics y todo corre nativo en **Windows (PowerShell)**, Lin
 - Docker Desktop (en Windows con el backend WSL2, que Docker Desktop instala y usa por debajo; no necesitas una distro Ubuntu).
 - `git` (en Windows: `winget install Git.Git`). Terraform no hace falta en tu equipo: corre en el pipeline de kong-konnect-iac.
 - Una organización de Konnect y un **Personal Access Token** (Konnect > tu perfil > Personal access tokens) con permisos de admin de control planes.
-- Opcional: [decK](https://developer.konghq.com/deck/) local para probar `deck gateway diff` antes de hacer push, e Insomnia para probar visualmente.
+- Opcional: [decK](https://developer.konghq.com/deck/) local para probar `deck gateway diff` antes de hacer push.
 - Windows, una sola vez, para permitir scripts locales: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 
 ## Instalación (una sola vez)
@@ -114,7 +114,7 @@ El control plane `poc-canary` lo crea el pipeline del repo [kong-konnect-iac](ht
 .\scripts\new-dp-cert.ps1
 ```
 
-Genera `certs\tls.key` (privada, no sale de tu equipo) y `certs\tls.crt` (público) con openssl dentro de Docker, sin instalar nada. Luego:
+Crea la carpeta `certs` con `certs\tls.key` (privada, no sale de tu equipo) y `certs\tls.crt` (público) con openssl dentro de Docker, sin instalar nada. Luego:
 
 1. Copia el contenido de `certs\tls.crt` a `terraform/certs/poc-canary.crt` en kong-konnect-iac y haz merge del PR: el pipeline pinea el certificado en el control plane.
 2. Crea el archivo `.env` en la raíz de este repo con los valores que publica el resumen del job **apply** de kong-konnect-iac:
@@ -155,11 +155,10 @@ Con v2 al 100 % y estable, el plugin sobra: en `kong/kong.yaml` apunta el Servic
 demo.ps1                 la demo en vivo: un comando por paso
 kong/kong.yaml           configuración de Kong (fuente de verdad); aquí vive el % del canary
 docker-compose.yml       data plane, Toxiproxy, observabilidad y k6
-scripts/                 piezas que usa demo.ps1, certificado del data plane y dashboard de Konnect
+scripts/                 piezas que usa demo.ps1 y certificado del data plane
 docs/                    observabilidad, pruebas de carga y caos en detalle
 observability/  k6/  chaos/     configuración de cada herramienta
-analytics/               dashboard de Konnect Analytics como código
-insomnia/  openapi/      pruebas visuales y contrato de la API
+certs/                   llave y certificado del data plane; solo en tu equipo, nunca en Git
 .github/workflows/       canary-release (diff en el PR, sync al mergear) y validaciones
 ```
 
