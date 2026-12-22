@@ -234,7 +234,7 @@ function Step-Estado {
   $git = Get-PesoGit
   $real = Get-RepartoReal
   $cuadra = ($null -ne $git) -and ($null -ne $real) -and ([math]::Abs($git - $real) -le 10)
-  Write-Punto $cuadra "% en v2" "main dice $git %, el trafico real es $real % (ultimo minuto)" -SoloAviso
+  Write-Punto $cuadra "% en v2" "main dice $git %, el trafico real es $(if ($null -eq $real) { "desconocido" } else { "$real %" }) (ultimo minuto)" -SoloAviso
   if ($git -ne 5) { Write-Punto $false "Punto de partida" "la demo empieza en 5 %; para volver: .\demo.ps1 canary 5 y merge" -SoloAviso }
   $script:bien
 }
