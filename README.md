@@ -74,7 +74,7 @@ Detalles que conviene saber:
 | **upstream_fallback** | Opción del plugin canary. Mira la salud del Upstream de v2 antes de desviar. | Si v2 cae, sus usuarios van a v1 y regresan solos cuando se recupera. |
 | **Health checks activos y pasivos** | Activo: Kong sondea `/health/readiness`. Pasivo (circuit breaker): Kong cuenta fallos del tráfico real. | Marcan caída a la versión que falla, y eso dispara el fallback. Ver [docs/caos.md](docs/caos.md). |
 | **decK** | CLI declarativa: compara un YAML con Kong y aplica las diferencias. | Permite GitOps: PR = diff, merge = sync. |
-| **select_tags** | Tag con el que decK marca y filtra lo que gestiona. | decK solo toca entidades `poc-canary`; no borra nada más del CP. |
+| **select_tags** | Tag con el que decK marca y filtra lo que gestiona. | decK solo toca entidades con el tag `poc-canary`; no borra nada más del CP. |
 
 ## Tres capas, tres herramientas
 
@@ -108,7 +108,7 @@ cd kong-canary-release-demo
 
 ### 2. Control plane y certificado del DP
 
-El control plane `poc-canary` lo crea el pipeline del repo [kong-konnect-iac](https://github.com/AZapata27/kong-konnect-iac) (Terraform). Aquí solo generas la identidad del data plane:
+El control plane `canary-release-demo` lo crea el pipeline del repo [kong-konnect-iac](https://github.com/AZapata27/kong-konnect-iac) (Terraform). Aquí solo generas la identidad del data plane:
 
 ```powershell
 .\scripts\new-dp-cert.ps1
@@ -116,12 +116,12 @@ El control plane `poc-canary` lo crea el pipeline del repo [kong-konnect-iac](ht
 
 Crea la carpeta `certs` con `certs\tls.key` (privada, no sale de tu equipo) y `certs\tls.crt` (público) con openssl dentro de Docker, sin instalar nada. Luego:
 
-1. Copia el contenido de `certs\tls.crt` a `terraform/certs/poc-canary.crt` en kong-konnect-iac y haz merge del PR: el pipeline pinea el certificado en el control plane.
+1. Copia el contenido de `certs\tls.crt` a `terraform/certs/canary-release-demo.crt` en kong-konnect-iac y haz merge del PR: el pipeline pinea el certificado en el control plane.
 2. Crea el archivo `.env` en la raíz de este repo con los valores que publica el resumen del job **apply** de kong-konnect-iac:
 
 ```dotenv
 KONG_VERSION=3.15
-KONNECT_CP_NAME=poc-canary
+KONNECT_CP_NAME=canary-release-demo
 KONNECT_CP_ENDPOINT=xxxxxxxx.us.cp.konghq.com
 KONNECT_TP_ENDPOINT=xxxxxxxx.us.tp.konghq.com
 ```
@@ -141,7 +141,7 @@ Clona kong-demo-cart-service en la carpeta de al lado si no existe, y construye 
 En el repo: **Settings > Secrets and variables > Actions**
 
 - Secret `KONNECT_TOKEN`: idealmente un **System Account Token** (no tu token personal) con rol de admin solo sobre este control plane.
-- Variables opcionales: `KONNECT_CP_NAME` (default `poc-canary`), `KONNECT_REGION` (default `us`).
+- Variables opcionales: `KONNECT_CP_NAME` (default `canary-release-demo`), `KONNECT_REGION` (default `us`).
 
 Haz el primer sync con **Actions > canary-release > Run workflow**. A partir de ahí la configuración entra al CP y el DP la recibe en segundos.
 

@@ -9,7 +9,7 @@
 #>
 param(
   [int]$Days = 365,
-  [string]$CommonName = "kong-dp-poc-canary",
+  [string]$CommonName = "kong-dp-canary-release-demo",
   [switch]$Force
 )
 $ErrorActionPreference = "Stop"
@@ -29,5 +29,5 @@ if ((Test-Path $crt) -and -not $Force) {
 }
 
 Write-Host ""
-Write-Host "Siguiente paso: copia el contenido de certs\tls.crt a kong-konnect-iac/terraform/certs/poc-canary.crt (PR)."
+Write-Host "Siguiente paso: copia el contenido de certs\tls.crt a kong-konnect-iac/terraform/certs/canary-release-demo.crt (PR)."
 Get-Content $crt
